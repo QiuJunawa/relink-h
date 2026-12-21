@@ -1,0 +1,12 @@
+# Relink-H synthetic baseline (self-test only)
+#
+# Build with scripts/selftest.sh (Linux: rustc --emit=obj + rust-lld). On Windows the same
+# source can be linked with lld-link. Requires the `relink-site` crate built without `std`.
+[package]
+name = "synthetic-baseline"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["rlib"]

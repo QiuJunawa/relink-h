@@ -1,0 +1,10 @@
+id = "relink_bridge"
+name = "Relink Bridge (Sounds)"
+version = "0.1.0"
+description = "Relink-H baseline bridge: forwards Horizon native hooks to Relink slots and hosts the relink_sounds_* C ABI for the Sounds Relink mod."
+authors = ["Relink-H"]
+api = "0.2"
+side = "client"
+builtin = true
+default_enabled = true
+capabilities = ["registries"]

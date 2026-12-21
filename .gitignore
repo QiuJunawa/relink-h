@@ -1,0 +1,6 @@
+# build outputs
+target/
+**/.relink/
+relink-dist/
+*.hpatch
+*.pdb

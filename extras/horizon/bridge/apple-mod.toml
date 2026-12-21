@@ -1,0 +1,10 @@
+id = "appleskin"
+name = "AppleSkin"
+version = "3.0.10"
+description = "Relink-H bridge for the AppleSkin Relink mod 3.0.10: forwards item_tooltip and render_gui_post to its Relink slots."
+authors = ["Relink-H"]
+api = "0.2"
+side = "client"
+builtin = true
+default_enabled = true
+capabilities = ["registries"]

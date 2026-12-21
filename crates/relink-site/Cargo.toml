@@ -1,0 +1,16 @@
+[package]
+name = "relink-site"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Baseline-side site slots for Relink-H (linked into the Horizon baseline executable)."
+
+[lib]
+name = "relink_site"
+path = "src/lib.rs"
+
+[features]
+default = ["std"]
+# `std` gives the baseline a working `relink_site_log` (stderr). Turn it off only for
+# no_std synthetic baselines used in tests.
+std = []

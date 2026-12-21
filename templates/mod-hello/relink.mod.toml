@@ -1,0 +1,16 @@
+id = "hello"
+name = "Hello Mod"
+version = "0.1.0"
+description = "Relink-H template mod: logs on a hook site and overrides the site result."
+side = "both"
+
+# Symbols this mod defines and makes visible to other mods (resolved at pack time).
+[[export]]
+symbol = "hello_on_tick"
+signature = "extern \"C\" fn() -> u32"
+
+# A site declared in the baseline with relink_site::define_site!.
+[[hook]]
+site = "client.tick.pre"
+symbol = "hello_on_tick"
+priority = 0

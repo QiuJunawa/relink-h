@@ -1,0 +1,22 @@
+id = "extra"
+name = "Extra Mod (depends on hello)"
+version = "0.2.0"
+description = "Second Relink-H template: requires hello, calls its export, hooks another site."
+
+# Dependency: hello ^0.1 must be loaded, and loads before this mod.
+[[require]]
+id = "hello"
+version = "^0.1"
+optional = false
+
+[[export]]
+symbol = "extra_on_tick"
+signature = "extern \"C\" fn() -> u32"
+
+[[hook]]
+site = "client.tick.post"
+symbol = "extra_on_tick"
+
+# Explicit load-order constraint (also implied by [[require]], shown for documentation).
+[order]
+after = ["hello"]

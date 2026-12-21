@@ -1,0 +1,144 @@
+id = "sounds"
+name = "Sounds"
+version = "2.6.0"
+description = "Relink-H port of the Horizon native mod Sounds 2.6.0 (block, UI, item, hotbar, chat sounds)."
+side = "client"
+api = "0.2"
+
+[[export]]
+symbol = "sounds_register"
+signature = "extern \"C\" fn()"
+
+[[export]]
+symbol = "sounds_tick_post"
+signature = "extern \"C\" fn()"
+
+[[export]]
+symbol = "sounds_setting_changed"
+signature = "extern \"C\" fn(*const u8, usize)"
+
+[[export]]
+symbol = "sounds_screen_opening"
+signature = "extern \"C\" fn(*const u8, usize, *const u8, usize, u32)"
+
+[[export]]
+symbol = "sounds_screen_closing"
+signature = "extern \"C\" fn(*const u8, usize, *const u8, usize, u32)"
+
+[[export]]
+symbol = "sounds_screen_char_typed_pre"
+signature = "extern \"C\" fn()"
+
+[[export]]
+symbol = "sounds_screen_mouse_scroll_pre"
+signature = "extern \"C\" fn(u32, f64)"
+
+[[export]]
+symbol = "sounds_screen_mouse_btn_pre"
+signature = "extern \"C\" fn(u32, *const u8, usize, i32)"
+
+[[export]]
+symbol = "sounds_screen_mouse_drag_pre"
+signature = "extern \"C\" fn(u32)"
+
+[[export]]
+symbol = "sounds_mouse_scrolling"
+signature = "extern \"C\" fn(f64)"
+
+[[export]]
+symbol = "sounds_key_mapping_pre"
+signature = "extern \"C\" fn(*const u8, usize, u32)"
+
+[[export]]
+symbol = "sounds_left_click_empty"
+signature = "extern \"C\" fn()"
+
+[[export]]
+symbol = "sounds_attack_target"
+signature = "extern \"C\" fn()"
+
+[[export]]
+symbol = "sounds_right_click_empty"
+signature = "extern \"C\" fn()"
+
+[[export]]
+symbol = "sounds_chat_received"
+signature = "extern \"C\" fn(u32, *const u8, usize)"
+
+[[export]]
+symbol = "sounds_block_sound"
+signature = "extern \"C\" fn(*const u8, usize, *const u8, usize, u32, *mut SoundDefOut) -> u32"
+
+[[export]]
+symbol = "sounds_play_hit_sound"
+signature = "extern \"C\" fn(*const u8, usize, *const u8, usize) -> u32"
+
+# --- hook sites declared by the baseline's relink-site records -------------------------------
+
+[[hook]]
+site = "client.register"
+symbol = "sounds_register"
+
+[[hook]]
+site = "client.tick.post"
+symbol = "sounds_tick_post"
+
+[[hook]]
+site = "client.setting_changed"
+symbol = "sounds_setting_changed"
+
+[[hook]]
+site = "client.screen.opening"
+symbol = "sounds_screen_opening"
+
+[[hook]]
+site = "client.screen.closing"
+symbol = "sounds_screen_closing"
+
+[[hook]]
+site = "client.screen.char_typed_pre"
+symbol = "sounds_screen_char_typed_pre"
+
+[[hook]]
+site = "client.screen.mouse_scroll_pre"
+symbol = "sounds_screen_mouse_scroll_pre"
+
+[[hook]]
+site = "client.screen.mouse_btn_pre"
+symbol = "sounds_screen_mouse_btn_pre"
+
+[[hook]]
+site = "client.screen.mouse_drag_pre"
+symbol = "sounds_screen_mouse_drag_pre"
+
+[[hook]]
+site = "client.mouse_scrolling"
+symbol = "sounds_mouse_scrolling"
+
+[[hook]]
+site = "client.key_mapping_pre"
+symbol = "sounds_key_mapping_pre"
+
+[[hook]]
+site = "client.left_click_empty"
+symbol = "sounds_left_click_empty"
+
+[[hook]]
+site = "client.attack_target"
+symbol = "sounds_attack_target"
+
+[[hook]]
+site = "client.right_click_empty"
+symbol = "sounds_right_click_empty"
+
+[[hook]]
+site = "client.chat_received"
+symbol = "sounds_chat_received"
+
+[[hook]]
+site = "block.sound_type"
+symbol = "sounds_block_sound"
+
+[[hook]]
+site = "block.play_hit_sound"
+symbol = "sounds_play_hit_sound"
