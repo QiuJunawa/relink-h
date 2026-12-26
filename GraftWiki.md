@@ -24,6 +24,7 @@
 10. [基线、增量编译与 Commit 升级](#10-基线增量编译与-commit-升级)
 11. [Fabric → Graft 迁移方式](#11-fabric--graft-迁移方式)
 12. [常见问题与排错](#12-常见问题与排错)
+13. [发布你的模组：怎么让别人加载](#13-发布你的模组怎么让别人加载)
 
 ---
 
@@ -1413,6 +1414,147 @@ powershell -ExecutionPolicy Bypass -File baseline\build-baseline.ps1 `
 - 当前仓库已经记录设计文档 `docs/graft-mixin-route-b-design.md`；
 - `graft-inject` 工具尚未实现；现在实际可用的注入方式仍然是基线预先声明的 `relink-site` 槽位；
 - 等等 Phase 1（scan 匹配报告）和 Phase 2（源码改写 + 合成基线验证）落地后再使用 `#[graft::Mixin]` 语法。
+
+## 13. 发布你的模组：怎么让别人加载
+
+先给结论：**Graft 当前没有“把文件丢进 `mods/` 自动加载”的运行时加载器**。别人要加载你的模组，走的还是同一条构建链——要么拿到你生成好的 `.hpatch` 并用 `relink-h apply` 打到自己那份基线 exe 上，要么拿到你的模组源码，自己用 `relink-h build` 重新生成 `.hpatch`。下面分别说明这两种发布方式。
+
+### 13.1 先搞清楚别人“拿到什么才能跑”
+
+`relink-h build` 的产物是 **`.hpatch` 补丁文件**，不是独立 exe。`.hpatch` 里存的是：
+
+- 你模组编译出的机器码（放进新节 `.relink`）；
+- 补丁要写入的基线槽位与跳转位置；
+- **基线的 SHA-256**（用来确认补丁和 exe 是同一份基线）；
+- 模组依赖、加载顺序、资源等元数据。
+
+运行时需要三样东西同时在接收者电脑上：
+
+1. 一份**完全相同的基线 `horizon-baseline.exe`**（SHA-256 必须一致，否则 `apply` 会拒绝）；
+2. `relink-h.exe`（Windows 上用同一个 CLI 生成 moded exe）；
+3. 你的 `.hpatch`（或源码，让对方现场 `build`）。
+
+由 `apply` 生成的 `horizon-moded.exe` 才是最终能启动的游戏。基线 exe 本身不会被修改。
+
+### 13.2 方式 A：直接发 `.hpatch`（最简单，要求同基线）
+
+**适合：** 你确定对方手里有与你完全相同的基线（例如你把自己构建的基线 exe、`.hpatch`、`relink-h.exe` 一起打包发给朋友）。
+
+你这边先生成补丁：
+
+```powershell
+cd D:\relink-h-graft
+.\target\release\relink-h.exe build `
+  --baseline D:\relink-h-work\relink-dist\horizon-baseline.exe `
+  --map D:\relink-h-work\relink-dist\horizon-baseline.map `
+  --mod templates\graft-demo `
+  --api-lib-dir target\x86_64-pc-windows-msvc\release `
+  --out dist\my-fish.hpatch `
+  --verify
+```
+
+接收者拿到 `horizon-baseline.exe`、`relink-h.exe`、`my-fish.hpatch` 后：
+
+```powershell
+.\relink-h.exe apply `
+  --baseline .\horizon-baseline.exe `
+  --patch .\my-fish.hpatch `
+  --out .\horizon-moded.exe `
+  --verify `
+  --launch
+```
+
+要点：
+
+- `--verify` 会重新校验补丁与基线；第一次给别人用建议保留；
+- 不带 `--launch` 就只生成 `horizon-moded.exe`，让对方自己启动；
+- `horizon-moded.exe` 需要和游戏运行目录（`relink-dist` 里原有的资源、DLL 等）放在一起，不能只把这个 exe 单独拷到空目录；
+- 如果对方启动后报基线校验失败，99% 是 exe 版本不一致（SHA-256 不同），不是补丁坏了。
+
+### 13.3 方式 B：发源码，让对方针对自己的基线重新 build（最稳）
+
+**适合：** 对方已经按[第 4 节](#4-从零开始第一次构建-graft-模组工作区)搭好了自己的 Horizon 基线，或者你们要长期协作、各自会升级 horizon commit。
+
+因为 `.hpatch` 绑定了基线 SHA，只要对方的基线与你不同，旧补丁就不能用。此时你应该发布**源码包**，而不是只发 `.hpatch`：
+
+```text
+my-fish/
+  relink.mod.toml        # 模组 id、版本、依赖、声明用到的槽位
+  src/
+    lib.rs               # 模组源码
+  relink.lock            # （可选）由 relink-h resolve 生成的依赖/顺序锁
+  README.md              # 说明目标 Horizon commit、槽位要求、构建命令
+```
+
+对方构建：
+
+```powershell
+.\relink-h.exe build `
+  --baseline D:\your-baseline\horizon-baseline.exe `
+  --map D:\your-baseline\horizon-baseline.map `
+  --mod D:\path\to\my-fish `
+  --api-lib-dir D:\relink-h-graft\target\x86_64-pc-windows-msvc\release `
+  --out D:\out\my-fish.hpatch `
+  --verify
+```
+
+如果模组只需要标准的 `client.register` / `client.tick.pre` 等槽位，而对方基线已经声明了这些槽位，就能直接编出来；如果对方基线没有你声明的槽位，`relink-h build` 会明确报错：
+
+```text
+error: mod "my_fish" hooks site "client.tick.pre", but the baseline declares no such site.
+```
+
+这说明对方需要更新基线（重新构建，包含对应槽位），不是改模组代码能解决的。
+
+### 13.4 发布包目录建议
+
+不管你选哪种方式，给别人的发布包建议长这样，避免对方缺东西：
+
+```text
+my-fish-release/
+  README.md                  # 版本、目标 Horizon commit、构建/安装步骤
+  mod/                       # 源码发布必带
+    relink.mod.toml
+    src/lib.rs
+    relink.lock
+  patches/                   # .hpatch 发布时带
+    my-fish.hpatch
+  SHA256SUMS.txt             # 所有发布文件的 sha256
+```
+
+README 里至少写清四件事：
+
+1. 模组 id、版本、作者；
+2. 目标 Horizon commit（例如 `aa3b2806e9b0b857774d1360f760c90649a315`）和基线 SHA-256 前 16 位；
+3. 需要哪些槽位（看 `relink.mod.toml`）；
+4. 构建/安装命令（照抄[13.2](#132-方式-a直接发-hpatch最简单要求同基线)或[13.3](#133-方式-b发源码让对方针对自己的基线重新-build最稳)）。
+
+### 13.5 多个模组一起加载
+
+一个 `.hpatch` 可以包含多个模组。构建时重复 `--mod` 即可，`resolve` 会读取各模组的 `relink.mod.toml` 做依赖、冲突和加载顺序求解，并生成 `relink.lock`：
+
+```powershell
+.\relink-h.exe build `
+  --baseline ...\horizon-baseline.exe `
+  --map ...\horizon-baseline.map `
+  --mod ...\my-fish `
+  --mod ...\my-hud `
+  --api-lib-dir ...\release `
+  --out ...\bundle.hpatch `
+  --verify
+```
+
+接收者仍然只需要 `relink-h.exe apply --patch bundle.hpatch ...`。目前没有“运行时动态插拔单个模组”的能力：增删模组后需要重新 `build` 一次 `.hpatch` 再 `apply`。
+
+### 13.6 合规、安全与常见坑
+
+- **不要分发 Horizon 原版 exe 或 `horizon-moded.exe` 作为“模组”**。Horizon 产物受其许可约束；分发 moded exe 等于把游戏本体一起发了。只分发你自己的源码 / `.hpatch`，并让接收者自己准备基线。
+- **`.hpatch` 目前没有数字签名**，内容是明文 JSON 内嵌机器码。只从可信来源拿补丁；不放心就先在你自己的机器上 `relink-h apply --verify` 检查。
+- **`.hpatch` 不是跨基线通用的**。换了 Horizon commit、改了桥接/槽位、改了 profile 或 RUSTFLAGS，都要让接收者重新 build，或重新发对应的 `.hpatch`。
+- **接收者不需要 Rust 工具链**（方式 A），但需要 `relink-h.exe`；如果对方没有 CLI，就发源码让对方按第 4 节生成。
+- **不要把基线 SHA 写死成“最新版”**。每次发布前重新算一次 `Get-FileHash horizon-baseline.exe -Algorithm SHA256`，写进 README 和 `SHA256SUMS.txt`。
+- **发布前先自测**：在一台干净目录里只放 `horizon-baseline.exe`、`relink-h.exe`、`.hpatch` 和运行资源，跑一遍 `apply --verify --launch`，确认离开你的开发目录也能启动。
+- **如果以后有了运行时加载器**：可以在 `mods/` 里放 `.hpatch` 自动应用/卸载，但那是后续功能；当前请按本节的手动 `apply` 流程发布。
 
 ---
 
