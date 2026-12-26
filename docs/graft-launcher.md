@@ -119,3 +119,42 @@ cargo build --release -p graft-launcher
 
 如果 Horizon 许可证不允许再分发完整基线 exe，可把 `runtime.json` 的
 `baseline_file` 指向用户本地已有的同版本文件，或后续改用二进制 delta 在本地几秒内还原基线。
+
+## 一键打包运行时：`scripts/pack-runtime.ps1`
+
+发布方在 Windows 上运行仓库里的打包脚本，就能把工作区（默认 `D:\relink-h-work`）整理成上面这种运行时目录，并同时生成 `<OutDir>.zip`：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\pack-runtime.ps1
+```
+
+脚本默认行为：
+
+- 基线：`<Workspace>\relink-dist\horizon-baseline.exe`，计算并写入 SHA-256 / 大小。
+- 补丁：自动在 `relink-dist\*.hpatch` 和 `<Workspace>\*.hpatch` 中挑与基线 SHA 匹配、模组数最多的组合补丁，复制为 `mods\bundle.hpatch`；也可用 `-Patch` 指定。
+- 资源包：自动收集 `relink-dist` 下所有含 `horizon-mod.toml` 的目录；若只有 `sounds-assets.zip` 则自动解压成 `sounds-assets/`。也可用 `-DevMods <目录或zip>...` 指定。
+- 资源目录：默认复制 `<Workspace>\hz-latest\.local\horizon-client\26.3` 到运行时的 `resources\`，并把 `runtime.json` 的 `resources` 写成相对路径 `resources`（真正开箱即用）；加 `-ExternalResources` 则保留绝对路径、不复制。
+- 启动器：自动寻找 `graft-launcher.exe`；若找到 `crates/graft-launcher` 源码且有 `cargo`，会自动 `cargo build --release -p graft-launcher`；也可用 `-Launcher` 指定。
+- 输出：默认 `<Workspace>\dist\GraftRuntime-26.3-r1\`，并生成同名 `.zip`；加 `-NoZip` 只留目录。
+- 另外生成 `start-graft.cmd`（双击启动；仅异常退出时暂停）和 `README.txt`。
+- 输出目录已有旧运行时会被安全替换；已有目录但没有 `runtime.json` 时需要加 `-Force`。
+
+常用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `-Workspace <dir>` | 工作区，默认 `D:\relink-h-work` |
+| `-OutDir <dir>` | 输出运行时目录，默认 `<Workspace>\dist\GraftRuntime-<RuntimeId>` |
+| `-RuntimeId <id>` | `runtime.json` 的 `id`，默认 `26.3-r1` |
+| `-HorizonVersion <ver>` | `runtime.json` 的 `horizon`，默认 `26.3` |
+| `-Patch <file.hpatch>` | 指定组合补丁 |
+| `-Baseline <exe>` | 指定基线 exe |
+| `-Launcher <exe>` | 指定 `graft-launcher.exe` |
+| `-Resources <dir>` | 指定 Horizon 资源目录 |
+| `-DevMods <path...>` | 指定资源包（目录或 zip） |
+| `-ExternalResources` | 不复制资源，`runtime.json` 引用绝对路径 |
+| `-NoZip` | 不生成 zip |
+| `-Force` | 允许覆盖非运行时输出目录 |
+
+玩家拿到 zip 后解压，双击 `start-graft.cmd` 即可；无需 Rust、无需 Horizon 源码、不会重建基线。
+
