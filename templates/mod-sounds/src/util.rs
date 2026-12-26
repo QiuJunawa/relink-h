@@ -27,7 +27,7 @@ pub fn contains(list: &[&str], item: &str) -> bool {
     false
 }
 
-pub fn starts_with(s: &str, prefix: &str) -> bool {
+pub fn startsWith(s: &str, prefix: &str) -> bool {
     let (s, p) = (s.as_bytes(), prefix.as_bytes());
     if s.len() < p.len() {
         return false;
@@ -42,8 +42,8 @@ pub fn starts_with(s: &str, prefix: &str) -> bool {
     true
 }
 
-pub fn strip_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if !starts_with(s, prefix) {
+pub fn stripPrefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if !startsWith(s, prefix) {
         return None;
     }
     // Prefixes in this mod are ASCII ids, so the boundary is a valid UTF-8 boundary.
@@ -51,22 +51,4 @@ pub fn strip_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
         Some(rest) => unsafe { Some(core::str::from_utf8_unchecked(rest)) },
         None => None,
     }
-}
-
-pub fn ends_with_bytes(s: &str, suffix: &[u8]) -> bool {
-    let b = s.as_bytes();
-    if b.len() < suffix.len() {
-        return false;
-    }
-    let start = b.len() - suffix.len();
-    let mut i = 0;
-    while i < suffix.len() {
-        // SAFETY: `start + i < b.len()` and `i < suffix.len()` by the loop and the length check.
-        let (x, y) = unsafe { (*b.get_unchecked(start + i), *suffix.get_unchecked(i)) };
-        if x != y {
-            return false;
-        }
-        i += 1;
-    }
-    true
 }

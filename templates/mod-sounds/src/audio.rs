@@ -1,41 +1,19 @@
-//! Playing the mod's sounds, and the event each action plays (port of `sounds/src/audio.rs`).
+//! Playing configured sounds and resolving the official dynamic definitions.
+//!
+//! A configured `SoundDef` is `soundEvent`, `pitch` and `volume` from the
+//! official config classes. Every configured/dynamic playback is scaled by
+//! `ModConfig.globalVolume` (as `ConfiguredSimpleSoundInstance` does in the
+//! Java mod); the vanilla block SoundType path (`blocks::soundType`) and the
+//! hit sound played from `blocks::playHitSound` bypass that multiplier, as
+//! they do upstream.
 
+use crate::blocks;
+use crate::config::{self, SoundId};
 use crate::data;
 use crate::ffi;
 use crate::util;
 
-/// `UISoundsConfig`'s hotbar wheel sound.
-pub const HOTBAR_SCROLL: SoundDef = SoundDef::new("sounds:ui.inventory.scroll", 1.8, 0.2);
-/// `UISoundsConfig`'s hotbar pick sound.
-pub const HOTBAR_PICK: SoundDef = SoundDef::new("sounds:ui.inventory.scroll", 1.8, 0.2);
-/// A container opening (`ui.toast.in` at doubled pitch).
-pub const INVENTORY_OPEN: SoundDef = SoundDef::new("minecraft:ui.toast.in", 2.0, 0.5);
-/// A container closing (`ui.toast.out` at doubled pitch).
-pub const INVENTORY_CLOSE: SoundDef = SoundDef::new("minecraft:ui.toast.out", 2.0, 0.5);
-/// Scrolling inside a container.
-pub const INVENTORY_SCROLL: SoundDef = SoundDef::new("sounds:ui.inventory.scroll", 1.8, 0.2);
-/// Typing into a text box.
-pub const TYPING: SoundDef = SoundDef::new("sounds:ui.inventory.scroll", 1.6, 0.4);
-/// Dropping an item out of a container.
-pub const ITEM_DROP: SoundDef = SoundDef::new("sounds:ui.inventory.drop", 1.5, 0.4);
-/// Picking an item up from a slot.
-pub const ITEM_CLICK: SoundDef = SoundDef::new("sounds:ui.inventory.pick", 2.0, 0.4);
-/// Dragging an item across slots.
-pub const ITEM_DRAG: SoundDef = SoundDef::new("sounds:ui.inventory.pick", 1.6, 0.4);
-/// Creative inventory: cloning a stack with the middle button.
-pub const ITEM_COPY: SoundDef = SoundDef::new("sounds:ui.inventory.copy", 2.0, 0.2);
-/// Creative inventory: destroying a stack with the right button.
-pub const ITEM_DELETE: SoundDef = SoundDef::new("sounds:ui.inventory.delete", 1.6, 0.2);
-/// Swinging a sword (`item.sword.swoosh`).
-pub const SWORD_SWOOSH: SoundDef = SoundDef::new("sounds:item.sword.swoosh", 1.0, 1.0);
-/// Drawing a bow (`item.bow`).
-pub const BOW_DRAW: SoundDef = SoundDef::new("sounds:item.bow", 1.0, 1.0);
-/// A chat line.
-pub const CHAT_MESSAGE: SoundDef = SoundDef::new("sounds:ui.inventory.scroll", 2.0, 0.8);
-/// A chat line that names the player.
-pub const CHAT_MENTION: SoundDef = SoundDef::new("sounds:ui.chat.ping", 1.8, 0.9);
-
-/// One sound: its event, pitch and volume.
+/// One concrete sound request.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundDef {
     pub event: &'static str,
@@ -51,62 +29,177 @@ impl SoundDef {
             volume,
         }
     }
-}
 
-fn clamp2(v: f32) -> f32 {
-    if v.is_nan() {
-        0.0
-    } else if v < 0.0 {
-        0.0
-    } else if v > 2.0 {
-        2.0
-    } else {
-        v
+    /// Applies the optional pitch/volume fields of a `SoundDefinition` over
+    /// this base sound. Absent fields (`None`) keep the triggering config's
+    /// pitch/volume instead of resetting them to 1.0.
+    pub fn withOverrides(self, pitch: Option<f32>, volume: Option<f32>) -> Self {
+        Self {
+            event: self.event,
+            pitch: pitch.unwrap_or(self.pitch),
+            volume: volume.unwrap_or(self.volume),
+        }
     }
 }
 
-/// Plays a sound for this player only, scaled by `gain` (a category's volume setting).
-///
-/// Nothing plays when the mod is off or the event is empty.
-pub fn play(sound: SoundDef, gain: f32) {
-    play_event(sound.event, sound.pitch, sound.volume * gain);
+/// Which `SoundType` field a `BlockItem` fallback reads (official
+/// `DynamicSoundHelper.BlockSoundType`). Only the item event falls back to the
+/// block group; pitch and volume stay those of the triggering config.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum ItemContext {
+    Place,
+    Step,
+    Fall,
+    Hit,
 }
 
-/// Plays `event` at `pitch` and `volume`, already scaled.
-pub fn play_event(event: &str, pitch: f32, volume: f32) {
+/// The sound currently selected by the official per-sound settings.
+pub fn configured(id: SoundId) -> SoundDef {
+    let Some(spec) = config::specOf(id) else {
+        return SoundDef::new("", 1.0, 0.0);
+    };
+    SoundDef::new(spec.event, config::soundPitch(id), config::soundVolume(id))
+}
+
+/// Plays `event` with raw pitch/volume, without `globalVolume`. Used for the
+/// vanilla block group path and the mining hit sound.
+///
+/// `show_subtitle` is the official `ConfiguredSimpleSoundInstance.showSubtitle`
+/// / `playSound(boolean)`: configured UI sounds suppress their subtitle unless
+/// upstream plays them with `playSound(true)`, while the block hit sound goes
+/// through the vanilla world-sound path with captions enabled.
+///
+/// Nothing plays when the mod is disabled, the event is empty, the volume is
+/// zero/NaN, or the host does not accept the request.
+pub fn playRaw(event: &str, pitch: f32, volume: f32, show_subtitle: bool) {
     if !ffi::enabled() || event.is_empty() {
         return;
     }
-    let volume = clamp2(volume);
-    let pitch = clamp2(pitch);
+    let volume = config::clampGain(volume);
+    let pitch = config::clampGain(pitch);
     if volume <= 0.0 {
         return;
     }
     // The bridge wraps this in `SoundPlay::ui(event).with_volume(volume).with_pitch(pitch)`
-    // and plays it through `ClientHost::play_local_sound(&sound, 0)`.
-    ffi::play(event, pitch, volume);
+    // (plus `.with_subtitle(show_subtitle)`) and plays it through
+    // `ClientHost::play_local_sound(&sound, 0)`.
+    ffi::play(event, pitch, volume, show_subtitle);
 }
 
-/// The sound data for an item id, if the original had one: the item's own definition first,
-/// then the block group whose block it is (a block item shares its block's id).
-pub fn item_sound(item: &str) -> Option<SoundDef> {
+/// Plays a configured/dynamic sound with an explicit subtitle flag, applying
+/// the official global volume. `show_subtitle = false` is the default
+/// `ConfiguredSound.playSound()` behaviour (subtitle suppressed).
+pub fn playWithSubtitle(sound: SoundDef, show_subtitle: bool) {
+    let volume = sound.volume * config::globalVolume();
+    playRaw(sound.event, sound.pitch, volume, show_subtitle);
+}
+
+/// Plays `sound` for `id`, only when that configured sound is enabled.
+/// Defaults to the plain `playSound()` behaviour (subtitle suppressed).
+pub fn playCandidate(id: SoundId, sound: SoundDef) {
+    playCandidateWithSubtitle(id, sound, false);
+}
+
+/// Plays `sound` for `id` with an explicit subtitle flag.
+pub fn playCandidateWithSubtitle(id: SoundId, sound: SoundDef, show_subtitle: bool) {
+    if config::soundEnabled(id) {
+        playWithSubtitle(sound, show_subtitle);
+    }
+}
+
+/// Plays the current configured event/pitch/volume of `id` (subtitle suppressed).
+pub fn playConfigured(id: SoundId) {
+    playCandidate(id, configured(id));
+}
+
+/// Plays the current configured event/pitch/volume of `id` with an explicit subtitle flag.
+pub fn playConfiguredWithSubtitle(id: SoundId, show_subtitle: bool) {
+    playCandidateWithSubtitle(id, configured(id), show_subtitle);
+}
+
+/// Resolves an item-triggered dynamic sound (official
+/// `DynamicConfiguredSound.playDynamicSound` + `ItemStackSoundContext`).
+///
+/// Order of operations:
+/// 1. per-sound `enableDynamicSounds` and the global `enableDynamicItemSounds`;
+/// 2. explicit item id definitions, last definition wins;
+/// 3. tag definitions, expanded at generation time (`expanded_items`);
+/// 4. `BlockItem` fallback to a block group's context event, when the item id
+///    is one of the blocks covered by `data::BLOCK_GROUPS`;
+/// 5. otherwise the triggering config's original event/pitch/volume.
+///
+/// The official tag branch forgets to apply the definition's sound event on
+/// the first hit (only pitch/volume and the cache are updated). This port
+/// applies the intended event immediately; see `HANDOFF_REPORT.md`.
+pub fn resolveItem(
+    id: SoundId,
+    base: SoundDef,
+    item: Option<&str>,
+    context: ItemContext,
+) -> SoundDef {
+    if !config::soundDynamic(id) || !config::dynamicItemSoundsEnabled() {
+        return base;
+    }
+    let Some(item) = item else {
+        return base;
+    };
+    if item.is_empty() {
+        return base;
+    }
+
+    // Explicit item definitions are a map in the official mod; later entries
+    // overwrite earlier ones, and explicit keys always win over item tags.
+    let mut explicit: Option<&'static data::ItemSound> = None;
     for entry in data::ITEM_SOUNDS {
         if util::contains(entry.items, item) {
-            return Some(SoundDef::new(entry.event, entry.pitch, entry.volume));
+            explicit = Some(entry);
         }
     }
-    for group in data::BLOCK_GROUPS {
-        if group.enabled && util::contains(group.blocks, item) {
-            return Some(SoundDef::new(group.place, group.pitch, group.volume));
+    if let Some(entry) = explicit {
+        return base.withOverrides(entry.pitch, entry.volume).withEvent(entry.event);
+    }
+
+    let mut tagged: Option<&'static data::ItemSound> = None;
+    for entry in data::ITEM_SOUNDS {
+        if util::contains(entry.expanded_items, item) {
+            // No two current definitions share a tag; if that changes, a
+            // definition's tag membership is what matters, not file order.
+            tagged = Some(entry);
         }
     }
-    None
+    if let Some(entry) = tagged {
+        return base.withOverrides(entry.pitch, entry.volume).withEvent(entry.event);
+    }
+
+    // Only BlockItems can reach this branch upstream. Being named by a block
+    // group is the only block-item evidence available through the v0 host ABI;
+    // blocks outside the custom groups fall back to `base` (host gap).
+    if !config::blocksDisabled()
+        && let Some(event) = blocks::eventForItem(item, context)
+    {
+        return base.withEvent(event);
+    }
+
+    base
 }
 
-/// The event a container of `menu` plays when it opens, from the original's screen files.
-pub fn screen_sound(menu: &str) -> Option<SoundDef> {
-    data::SCREEN_SOUNDS
-        .iter()
-        .find(|entry| util::eq(entry.menu, menu))
-        .map(|entry| SoundDef::new(entry.event, 1.0, 1.0))
+impl SoundDef {
+    fn withEvent(self, event: &'static str) -> Self {
+        Self { event, ..self }
+    }
+}
+
+/// Resolves a menu id through `data::SCREEN_SOUNDS` (first matching definition
+/// wins, as in `ScreenHandlerSoundContext`). Optional pitch/volume override the
+/// triggering inventoryOpen/Close config. Menu tags are accepted by the data
+/// model but cannot be matched without a host menu-tag query (none currently
+/// exist in the official data).
+pub fn resolveScreen(menu: &str, base: SoundDef) -> SoundDef {
+    for entry in data::SCREEN_SOUNDS {
+        if util::contains(entry.menus, menu) {
+            return base.withOverrides(entry.pitch, entry.volume).withEvent(entry.event);
+        }
+    }
+    base
 }

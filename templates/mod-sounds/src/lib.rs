@@ -1,14 +1,20 @@
-//! Relink-H port of the Horizon native mod **Sounds 2.6.0** (itself a port of Fabric Sounds 2.6.0).
+//! Relink-H port of the official Fabric **Sounds 2.6.0** mod (MC 26.3), using
+//! the Relink-H v0 ABI: a `no_std` single object with 17 `extern "C"` slot
+//! callbacks and 15 `relink_sounds_*` host imports.
 //!
-//! The official version implements `mod_api::Hooks` + `BlockPart` and receives SDK trait objects
-//! (`&dyn ClientHost`, `ScreenView`, `Text`, …). Relink-H mods are single `no_std` objects with a
-//! C ABI, so this port keeps all of the mod's logic and data here and talks to a thin bridge
-//! compiled into the baseline exe (`baseline/relink-bridge`, a built-in Horizon mod at the
-//! latest commit) through plain `extern "C"` functions and `(ptr, len)` strings.
+//! The official mod implements Horizon/Fabric `Hooks` + `BlockPart` and gets
+//! rich SDK objects (`ClientHost`, `AbstractContainerMenu`, `ItemStack`,
+//! `EditBox`, sound instances). Relink-H v0 passes only flat strings/numbers
+//! and gives no allocator, JSON parsing, registry/tag mutation, or sound
+//! handles. This port keeps the official data, config defaults, cooldowns and
+//! matching semantics that the ABI can express; each approximation and every
+//! missing host capability is listed in `HANDOFF_REPORT.md`.
 //!
-//! ABI reference: `docs/relink-sounds-abi.md`.
+//! ABI reference: `graft-reference/docs/relink-sounds-abi.md` (handoff copy).
+//! The 17 export symbols and hook signatures are unchanged from the template.
 
 #![cfg_attr(not(test), no_std)]
+#![allow(non_snake_case)]
 
 mod audio;
 mod blocks;
@@ -22,10 +28,10 @@ mod util;
 #[cfg(test)]
 mod tests;
 
-use crate::ffi::str_from_raw;
+use crate::ffi::strFromRaw;
 
-/// Called once at startup (site `client.register`). Registers the 11 settings and attaches the
-/// block sound groups.
+/// Called once at startup (site `client.register`). Registers the official
+/// sound settings and attaches the block sound groups.
 #[unsafe(no_mangle)]
 pub extern "C" fn sounds_register() {
     config::register();
@@ -33,16 +39,28 @@ pub extern "C" fn sounds_register() {
 }
 
 /// Site `client.tick.post`.
+///
+/// Official Fabric also uses the level tick to diff the player's status-effect
+/// map. The v0 host has no effect-list query, so that part is
+/// BLOCKED_NEEDS_HOST; this hook only refreshes the settings cache.
 #[unsafe(no_mangle)]
 pub extern "C" fn sounds_tick_post() {
-    config::refresh_if_stale();
+    config::refreshIfStale();
+    ui::tick();
 }
 
 /// Site `client.setting_changed`.
+///
+/// The actual `horizon-baseline.exe` bridge is the built-in mod `sounds`, so
+/// the event's `mod_id` is `"sounds"` (verified from the exe's embedded
+/// manifest, `hz-latest/extras/mods/relink-bridge/src/lib.rs`, and the
+/// `.horizon-mod-data/sounds/` files). The handoff docs' `"relink_sounds"` is
+/// the id used by a different bridge variant; accept it too so a baseline
+/// rebuilt from that variant still refreshes immediately.
 #[unsafe(no_mangle)]
 pub extern "C" fn sounds_setting_changed(mod_id: *const u8, mod_id_len: usize) {
-    let id = unsafe { str_from_raw(mod_id, mod_id_len) };
-    if util::eq(id, "sounds") {
+    let id = unsafe { strFromRaw(mod_id, mod_id_len) };
+    if util::eq(id, "sounds") || util::eq(id, "relink_sounds") {
         config::refresh();
     }
 }
@@ -56,9 +74,9 @@ pub extern "C" fn sounds_screen_opening(
     menu_len: usize,
     has_menu: u32,
 ) {
-    let id = unsafe { str_from_raw(id, id_len) };
+    let id = unsafe { strFromRaw(id, id_len) };
     let menu = if has_menu != 0 {
-        Some(unsafe { str_from_raw(menu, menu_len) })
+        Some(unsafe { strFromRaw(menu, menu_len) })
     } else {
         None
     };
@@ -74,9 +92,9 @@ pub extern "C" fn sounds_screen_closing(
     menu_len: usize,
     has_menu: u32,
 ) {
-    let id = unsafe { str_from_raw(id, id_len) };
+    let id = unsafe { strFromRaw(id, id_len) };
     let menu = if has_menu != 0 {
-        Some(unsafe { str_from_raw(menu, menu_len) })
+        Some(unsafe { strFromRaw(menu, menu_len) })
     } else {
         None
     };
@@ -103,7 +121,7 @@ pub extern "C" fn sounds_screen_mouse_btn_pre(
     id_len: usize,
     button: i32,
 ) {
-    let id = unsafe { str_from_raw(id, id_len) };
+    let id = unsafe { strFromRaw(id, id_len) };
     ui::clicked(has_menu != 0, id, button);
 }
 
@@ -116,13 +134,13 @@ pub extern "C" fn sounds_screen_mouse_drag_pre(has_menu: u32) {
 /// Site `client.mouse_scrolling`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sounds_mouse_scrolling(scroll_y: f64) {
-    ui::hotbar_scrolled(scroll_y);
+    ui::hotbarScrolled(scroll_y);
 }
 
 /// Site `client.key_mapping_pre`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sounds_key_mapping_pre(mapping: *const u8, mapping_len: usize, pressed: u32) {
-    let mapping = unsafe { str_from_raw(mapping, mapping_len) };
+    let mapping = unsafe { strFromRaw(mapping, mapping_len) };
     ui::key(mapping, pressed != 0);
 }
 
@@ -141,19 +159,19 @@ pub extern "C" fn sounds_attack_target() {
 /// Site `client.right_click_empty`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sounds_right_click_empty() {
-    ui::bow_drawn();
+    ui::bowDrawn();
 }
 
-/// Site `client.chat_received`. `text` is the plain text of `event.message` (`text_string`),
-/// rendered by the bridge.
+/// Site `client.chat_received`. `text` is the plain text of `event.message`
+/// (`text_string`), rendered by the bridge.
 #[unsafe(no_mangle)]
 pub extern "C" fn sounds_chat_received(overlay: u32, text: *const u8, text_len: usize) {
-    let plain = unsafe { str_from_raw(text, text_len) };
+    let plain = unsafe { strFromRaw(text, text_len) };
     chat::received(overlay != 0, plain);
 }
 
-/// Site `block.sound_type`: returns 1 and fills `out` when the mod overrides the block's sound
-/// for `cause`, 0 to keep the vanilla one.
+/// Site `block.sound_type`: returns 1 and fills `out` when the mod overrides
+/// the block's sound for `cause`, 0 to keep the vanilla one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sounds_block_sound(
     block: *const u8,
@@ -163,13 +181,13 @@ pub extern "C" fn sounds_block_sound(
     cause: u32,
     out: *mut ffi::SoundDefOut,
 ) -> u32 {
-    let block = unsafe { str_from_raw(block, block_len) };
-    let tag = unsafe { str_from_raw(tag, tag_len) };
-    blocks::sound_type(block, tag, cause, out) as u32
+    let block = unsafe { strFromRaw(block, block_len) };
+    let tag = unsafe { strFromRaw(tag, tag_len) };
+    blocks::soundType(block, tag, cause, out) as u32
 }
 
-/// Site `block.play_hit_sound`: returns 1 (cancel the vanilla hit sound) when this mod played
-/// the group's hit sound, 0 to continue.
+/// Site `block.play_hit_sound`: returns 1 (cancel the vanilla hit sound) when
+/// this mod played the group's scaled hit sound, 0 to continue.
 #[unsafe(no_mangle)]
 pub extern "C" fn sounds_play_hit_sound(
     block: *const u8,
@@ -177,7 +195,7 @@ pub extern "C" fn sounds_play_hit_sound(
     tag: *const u8,
     tag_len: usize,
 ) -> u32 {
-    let block = unsafe { str_from_raw(block, block_len) };
-    let tag = unsafe { str_from_raw(tag, tag_len) };
-    blocks::play_hit_sound(block, tag) as u32
+    let block = unsafe { strFromRaw(block, block_len) };
+    let tag = unsafe { strFromRaw(tag, tag_len) };
+    blocks::playHitSound(block, tag) as u32
 }
