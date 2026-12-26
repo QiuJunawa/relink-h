@@ -1,0 +1,16 @@
+[package]
+name = "graft-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Graft command-line launcher: loads runtime.json, merges mods/*.hpatch into a cached Horizon-moded exe, mounts dev-mod assets, and launches."
+
+[[bin]]
+name = "graft-launcher"
+path = "src/main.rs"
+
+[dependencies]
+relink-h = { path = "../relink-h" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

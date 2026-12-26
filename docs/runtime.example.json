@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "26.3-r1",
+  "horizon": "26.3",
+  "commit": "aa3b2806e9b0b857774d1360fae760c90649a315",
+  "baseline_file": "horizon-baseline.exe",
+  "baseline_sha256": "ab4d2c99ab9078086abec9111634bab4cdf11573255a47144b8760a9857cf74c",
+  "baseline_size": 212031488,
+  "resources": "D:\\relink-h-work\\hz-latest\\.local\\horizon-client\\26.3",
+  "dev_mods": ["sounds-assets"]
+}

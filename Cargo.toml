@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/relink-h", "crates/relink-site"]
+members = ["crates/relink-h", "crates/relink-site", "crates/graft-launcher"]
 
 [workspace.package]
 version = "0.1.0"
