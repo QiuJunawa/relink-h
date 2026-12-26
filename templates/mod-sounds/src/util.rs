@@ -42,6 +42,45 @@ pub fn startsWith(s: &str, prefix: &str) -> bool {
     true
 }
 
+pub fn endsWith(s: &str, suffix: &str) -> bool {
+    let (s, p) = (s.as_bytes(), suffix.as_bytes());
+    if s.len() < p.len() {
+        return false;
+    }
+    let offset = s.len() - p.len();
+    let mut i = 0;
+    while i < p.len() {
+        if s[offset + i] != p[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Byte-wise substring test; avoids `str::contains` lowering to `bcmp`/`memchr`.
+pub fn containsStr(s: &str, needle: &str) -> bool {
+    let (s, n) = (s.as_bytes(), needle.as_bytes());
+    if n.is_empty() {
+        return true;
+    }
+    if s.len() < n.len() {
+        return false;
+    }
+    let mut start = 0;
+    while start + n.len() <= s.len() {
+        let mut i = 0;
+        while i < n.len() && s[start + i] == n[i] {
+            i += 1;
+        }
+        if i == n.len() {
+            return true;
+        }
+        start += 1;
+    }
+    false
+}
+
 pub fn stripPrefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     if !startsWith(s, prefix) {
         return None;

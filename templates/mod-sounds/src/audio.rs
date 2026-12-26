@@ -172,12 +172,15 @@ pub fn resolveItem(
         return base.withOverrides(entry.pitch, entry.volume).withEvent(entry.event);
     }
 
-    // Only BlockItems can reach this branch upstream. Being named by a block
-    // group is the only block-item evidence available through the v0 host ABI;
-    // blocks outside the custom groups fall back to `base` (host gap).
+    // Only BlockItems can reach this branch upstream: the block's own
+    // SoundType first (vanilla fallback), then the mod's custom block groups
+    // replace it; explicit item definitions above already won over both.
     if !config::blocksDisabled()
         && let Some(event) = blocks::eventForItem(item, context)
     {
+        return base.withEvent(event);
+    }
+    if let Some(event) = blocks::vanillaEventForItem(item, context) {
         return base.withEvent(event);
     }
 

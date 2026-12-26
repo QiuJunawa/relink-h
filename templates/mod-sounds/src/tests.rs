@@ -1156,6 +1156,57 @@ fn dropInGameplayUsesMainHandAndBlockFallback() {
 }
 
 #[test]
+fn dropInGameplayUsesVanillaBlockSoundTypeFallback() {
+    let _g = setup();
+    millis(1_000);
+    ffi::mockWith(|s| {
+        s.playing = true;
+        s.observed_screen_open = false;
+    });
+
+    // Common vanilla blocks outside the Sounds custom block groups still use
+    // their block SoundType fall event (official ItemStackSoundContext), so
+    // dropping them is dynamic instead of all sharing ui.inventory.drop.
+    let cases = [
+        ("minecraft:dirt", "minecraft:block.gravel.fall"),
+        ("minecraft:stone", "minecraft:block.stone.fall"),
+        ("minecraft:granite", "minecraft:block.stone.fall"),
+        ("minecraft:oak_planks", "minecraft:block.wood.fall"),
+        ("minecraft:oak_leaves", "minecraft:block.grass.fall"),
+        ("minecraft:sand", "minecraft:block.sand.fall"),
+        ("minecraft:white_wool", "minecraft:block.wool.fall"),
+        ("minecraft:snow_block", "minecraft:block.snow.fall"),
+        // Existing custom block groups must still win over the vanilla table.
+        ("minecraft:cobblestone", "sounds:block.cobblestone.fall"),
+        ("minecraft:gold_block", "minecraft:block.netherite_block.fall"),
+    ];
+    let mut tick: u64 = 2_000;
+    for (item, event) in cases {
+        tick += 1;
+        clearPlays();
+        ffi::mockWith(|s| s.hand_item = Some(item.to_string()));
+        millis(tick);
+        pressKey("key.drop", true);
+        expectOne(event, 1.5, 0.4);
+    }
+
+    // Explicit item definitions still win over the block fallback (tools are
+    // not blocks, but this also guards a future item that shares a block id).
+    clearPlays();
+    ffi::mockWith(|s| s.hand_item = Some("minecraft:bowl".to_string()));
+    millis(3_000);
+    pressKey("key.drop", true);
+    expectOne("sounds:item.bowl.dynamic", 1.85, 0.25);
+
+    // Non-block items with no definition stay on the configured fallback.
+    clearPlays();
+    ffi::mockWith(|s| s.hand_item = Some("minecraft:ender_pearl".to_string()));
+    millis(4_000);
+    pressKey("key.drop", true);
+    expectOne("sounds:ui.inventory.drop", 1.5, 0.4);
+}
+
+#[test]
 fn dropInScreensUsesHoveredItemAndDoesNotFallBackToHand() {
     let _g = setup();
     millis(1_000);
