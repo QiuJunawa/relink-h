@@ -1637,10 +1637,17 @@ README 里至少写清四件事：
   --verify
 ```
 
+同一槽位的多订阅规则：
+
+- 清单中的 `priority` 越小越先执行；相同优先级按依赖求解后的模组顺序和符号名稳定排序。
+- 普通通知槽位默认使用 `dispatch = "all"`：所有订阅者都会被调用，最后一个返回值作为槽位结果。
+- 取消/覆盖类槽位可在 `[[hook]]` 上声明 `dispatch = "first_handled"`：按顺序调用，某个订阅者返回非零即短路；全部返回零时调用基线默认函数。
+- 同一槽位不能混用 `all` 与 `first_handled`；`before/after` 钩子级排序暂未启用，当前请使用 `priority` 和模组依赖顺序。
+- 多订阅表需要 `relink-site` ABI v2。旧基线（ABI v1）仍支持单订阅，但同一槽位出现多个订阅者时会要求重编基线。
+
 限制：
 
 - 独立补丁必须由带 link bundle 的新版 `relink-h build` 生成；旧版“只有最终机器码”的 `.hpatch` 不能安全移位合并，仍需构建期合成或重新构建。
-- 多个模组仍不能同时订阅同一个槽位/Hook；当前槽位协议只有一个目标指针，合并时会明确报错。多订阅分发需要后续 trampoline/路线 B 插桩支持。
 - 目前没有运行时热插拔：增删补丁后启动器会重新合并并刷新缓存。
 
 ### 13.6 开箱即用运行时包与 GitHub Release
@@ -1715,7 +1722,7 @@ gh release create runtime-26.3-r2 `
   --generate-notes
 ```
 
-启动器支持在 `mods\` 中放置多个由新版工具生成的 `.hpatch`，并在首次启动或补丁变化时自动重新链接合并；如果补丁来自旧版工具、缺少 link bundle，或多个模组抢占同一个 Hook 槽位，启动器会给出明确错误。发布固定整合包时，仍推荐用多个 `--mod` 或 `relink-h merge` 预合成一个 bundle。资源包目录（含 `horizon-mod.toml`）可以和补丁并存。
+启动器支持在 `mods\` 中放置多个由新版工具生成的 `.hpatch`，并在首次启动或补丁变化时自动重新链接合并；多个模组也可以按 `priority` 订阅同一个 ABI v2 槽位。如果补丁来自旧版工具、缺少 link bundle，或多订阅槽位仍使用 ABI v1 基线，启动器会给出明确错误。发布固定整合包时，仍推荐用多个 `--mod` 或 `relink-h merge` 预合成一个 bundle。资源包目录（含 `horizon-mod.toml`）可以和补丁并存。
 
 > **合规边界：** 完整运行时包含 Horizon 基线 exe 与游戏资源，只能在 Horizon 许可允许的范围内私下分发或发布。公开 GitHub Release 前必须确认许可；不确定时，Release 只上传 Graft 自身代码、`.hpatch`、SHA-256 和构建说明，让玩家使用自己的 Horizon 文件生成运行时。
 
@@ -1727,7 +1734,7 @@ gh release create runtime-26.3-r2 `
 - **接收者不需要 Rust 工具链**（方式 A），但需要 `relink-h.exe`；如果对方没有 CLI，就发源码让对方按第 4 节生成。
 - **不要把基线 SHA 写死成“最新版”**。每次发布前重新算一次 `Get-FileHash horizon-baseline.exe -Algorithm SHA256`，写进 README 和 `SHA256SUMS.txt`。
 - **发布前先自测**：在一台干净目录里只放 `horizon-baseline.exe`、`relink-h.exe`、`.hpatch` 和运行资源，跑一遍 `apply --verify --launch`，确认离开你的开发目录也能启动。
-- **运行时启动器不是任意多补丁合并器**：`graft-launcher` 能自动应用 `mods/` 中的一个组合补丁并缓存 moded exe，但多个独立 `.hpatch` 的自动合并、依赖求解和卸载仍是后续能力；当前多模组请在构建侧合成 bundle。
+- **运行时合并只支持 linkable `.hpatch`**：`graft-launcher` 会合并 `mods/` 中由新版工具生成的补丁并缓存 moded exe；旧版最终补丁、基线符号不一致或缺少对象/清单时不能安全合并，请在构建侧重新生成或合成 bundle。
 
 ---
 

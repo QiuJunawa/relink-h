@@ -171,7 +171,7 @@ def main():
         sid = d[slot_off + 8:slot_off + 40].split(b"\0", 1)[0].decode("ascii", "replace")
         if sid != p["site"]:
             fail(f"slot at 0x{frva:x} is site {sid!r}, patch says {p['site']!r}")
-        if u32(d, slot_off + 40) != 1 or u32(d, slot_off + 44) != 1:
+        if u32(d, slot_off + 40) != 1 or u32(d, slot_off + 44) not in (1, 2):
             fail(f"slot {sid}: bad kind/abi")
         target = u64(d, off)
         expect = (image_base + p["new_target_rva"]) & 0xFFFFFFFFFFFFFFFF

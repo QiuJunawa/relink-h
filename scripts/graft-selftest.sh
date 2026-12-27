@@ -134,12 +134,40 @@ EOF
 "$H" build --baseline "$OUT/baseline.exe" --map "$OUT/baseline.map" \
   --mod "$POST_DIR" --out "$OUT/post-test.hpatch" --obj-dir "$OUT/obj-post" \
   > "$OUT/post-build.log"
+
+PRE_DIR="$OUT/mod-pre-second"
+rm -rf "$PRE_DIR"
+cp -r "$POST_DIR" "$PRE_DIR"
+python3 - "$PRE_DIR/relink.mod.toml" "$PRE_DIR/src/lib.rs" <<'PY'
+import sys
+manifest, source = sys.argv[1:]
+m = open(manifest).read()
+m = m.replace('id = "post_test"', 'id = "pre_second_test"')
+m = m.replace('name = "Post Test"', 'name = "Pre Second Test"')
+m = m.replace('post_test_on_tick', 'pre_second_test_on_tick')
+m = m.replace('site = "client.tick.post"', 'site = "client.tick.pre"')
+open(manifest, "w").write(m)
+s = open(source).read().replace('post_test_on_tick', 'pre_second_test_on_tick')
+open(source, "w").write(s)
+PY
+"$H" build --baseline "$OUT/baseline.exe" --map "$OUT/baseline.map" \
+  --mod "$PRE_DIR" --out "$OUT/pre-second-test.hpatch" --obj-dir "$OUT/obj-pre-second" \
+  > "$OUT/pre-second-build.log"
+
 "$H" merge --baseline "$OUT/baseline.exe" \
   --patch "$OUT/graft-demo.hpatch" --patch "$OUT/post-test.hpatch" \
+  --patch "$OUT/pre-second-test.hpatch" \
   --out "$OUT/merged.hpatch" --apply-out "$OUT/baseline-merged.exe" --verify \
   > "$OUT/merge.log"
 grep -q 'slots ok 2/2' "$OUT/merge.log" || die "merged patch did not verify both slots"
-pass "two linkable patches merged, applied and verified"
+python3 - "$OUT/merged.hpatch" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1]))
+pre = [x for x in p["patches"] if x["site"] == "client.tick.pre"][0]
+assert pre.get("new_flags_value"), pre
+assert b"GRAFTSUB" in bytes.fromhex(p["new_section"]["bytes_hex"])
+PY
+pass "three linkable patches merged; two same-site subscribers use a dispatch table"
 
 if command -v objdump >/dev/null 2>&1; then
   objdump -d -M intel --section=.relink "$OUT/baseline-graft.exe" > "$OUT/graft.dis"

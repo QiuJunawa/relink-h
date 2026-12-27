@@ -9,8 +9,14 @@ use crate::SLOT_MAGIC_FIELD;
 
 pub const SLOT_SIZE: usize = 72;
 pub const SLOT_KIND_CALL: u32 = 1;
-pub const SLOT_ABI_VERSION: u32 = 1;
+pub const SLOT_ABI_VERSION: u32 = 2;
+pub const SLOT_ABI_VERSION_MIN: u32 = 1;
+pub const SLOT_ABI_VERSION_DISPATCH: u32 = 2;
 pub const SITE_ID_MAX: usize = 31;
+pub const DISPATCH_MAGIC: &[u8; 8] = b"GRAFTSUB";
+pub const DISPATCH_VERSION: u32 = 1;
+pub const DISPATCH_POLICY_ALL: u32 = 1;
+pub const DISPATCH_POLICY_FIRST_HANDLED: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct SlotInfo {
@@ -76,7 +82,11 @@ pub fn scan(data: &[u8], pe_info: &PeInfo) -> Result<SlotScan, String> {
         // The bytes after the first NUL in site_id must be NUL padding.
         let nul_pos = site_raw.iter().position(|&b| b == 0).unwrap_or(32);
         let zero_padded = site_raw[nul_pos..].iter().all(|&b| b == 0);
-        if kind != SLOT_KIND_CALL || abi != SLOT_ABI_VERSION || !valid_id || !zero_padded {
+        if kind != SLOT_KIND_CALL
+            || !(SLOT_ABI_VERSION_MIN..=SLOT_ABI_VERSION).contains(&abi)
+            || !valid_id
+            || !zero_padded
+        {
             rejected += 1;
             continue;
         }

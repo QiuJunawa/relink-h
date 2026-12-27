@@ -85,7 +85,13 @@ pub fn apply_to_bytes(
     }
 
     // ---- Verify every slot patch before touching anything. ----
-    let mut slot_writes: Vec<(usize, u64)> = Vec::new();
+    struct SlotWrite {
+        target_off: usize,
+        target_value: u64,
+        flags_off: Option<usize>,
+        flags_value: Option<u64>,
+    }
+    let mut slot_writes: Vec<SlotWrite> = Vec::new();
     for p in &patch.patches {
         if p.kind != "slot" {
             return Err(format!("unsupported patch kind {:?}", p.kind));
@@ -132,7 +138,41 @@ pub fn apply_to_bytes(
             ));
         }
         let new_ptr = pe_info.image_base.wrapping_add(p.new_target_rva as u64);
-        slot_writes.push((field_off, new_ptr));
+
+        let mut flags_off = None;
+        let mut flags_value = None;
+        if let Some(expected_flags_hex) = &p.expected_flags_hex {
+            let expected_flags = crate::util::hex_decode(expected_flags_hex)?;
+            let flags_file_off = slot_off + 64;
+            let current_flags = &data[flags_file_off..flags_file_off + 8];
+            if current_flags != expected_flags.as_slice() {
+                return Err(format!(
+                    "site {:?}: flags field at rva 0x{:x} is {} but patch expects {}",
+                    p.site,
+                    slot_rva + 64,
+                    hex_preview(current_flags),
+                    expected_flags_hex
+                ));
+            }
+            if p.new_flags_value.is_some() {
+                let abi = u32::from_le_bytes(data[slot_off + 44..slot_off + 48].try_into().unwrap());
+                if abi < 2 {
+                    return Err(format!(
+                        "site {:?}: multi-subscriber dispatch requires relink-site ABI v2, baseline has v{abi}",
+                        p.site
+                    ));
+                }
+                flags_off = Some(flags_file_off);
+                flags_value = p.new_flags_value;
+            }
+        }
+
+        slot_writes.push(SlotWrite {
+            target_off: field_off,
+            target_value: new_ptr,
+            flags_off,
+            flags_value,
+        });
     }
 
     // ---- Append the new section. ----
@@ -150,9 +190,12 @@ pub fn apply_to_bytes(
         ));
     }
 
-    // ---- Redirect slot targets. ----
-    for (off, ptr) in &slot_writes {
-        crate::util::write_u64(&mut data, *off, *ptr)?;
+    // ---- Redirect slot targets and install dispatch-table pointers. ----
+    for write in &slot_writes {
+        crate::util::write_u64(&mut data, write.target_off, write.target_value)?;
+        if let (Some(off), Some(value)) = (write.flags_off, write.flags_value) {
+            crate::util::write_u64(&mut data, off, value)?;
+        }
     }
 
     // ---- Data directories. ----
@@ -320,13 +363,31 @@ pub fn verify_applied(data: &[u8], patch: &Hpatch) -> Result<VerifyReport, Strin
         }
         let val = u64::from_le_bytes(data[off..off + 8].try_into().unwrap());
         let want = pe_info.image_base.wrapping_add(p.new_target_rva as u64);
-        if val == want {
-            slots_ok += 1;
-        } else {
+        let mut slot_ok = val == want;
+        if val != want {
             problems.push(format!(
                 "site {:?}: target is 0x{val:x}, expected 0x{want:x}",
                 p.site
             ));
+        }
+        if let Some(want_flags) = p.new_flags_value {
+            let flags_off = off + 16; // target (48) -> flags (64)
+            if flags_off + 8 > data.len() {
+                problems.push(format!("site {:?}: flags field out of range", p.site));
+                slot_ok = false;
+            } else {
+                let flags = u64::from_le_bytes(data[flags_off..flags_off + 8].try_into().unwrap());
+                if flags != want_flags {
+                    problems.push(format!(
+                        "site {:?}: flags is 0x{flags:x}, expected 0x{want_flags:x}",
+                        p.site
+                    ));
+                    slot_ok = false;
+                }
+            }
+        }
+        if slot_ok {
+            slots_ok += 1;
         }
     }
 

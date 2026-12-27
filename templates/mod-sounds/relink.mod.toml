@@ -138,7 +138,9 @@ symbol = "sounds_chat_received"
 [[hook]]
 site = "block.sound_type"
 symbol = "sounds_block_sound"
+dispatch = "first_handled"
 
 [[hook]]
 site = "block.play_hit_sound"
 symbol = "sounds_play_hit_sound"
+dispatch = "first_handled"

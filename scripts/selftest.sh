@@ -214,8 +214,10 @@ python3 - "$OUT/baseline.exe" "$NEG/slot_tampered.exe" "$OUT/multi.hpatch" "$NEG
 import hashlib, json, struct, sys
 base, out, patch_in, patch_out = sys.argv[1:5]
 d = bytearray(open(base, "rb").read())
-# file offset of slot client.tick.pre target field: rva 0x3030 -> raw 0x800 + 0x30
-off = 0x830
+magic = b"RLHSLOT1"
+slot = d.find(magic + b"client.tick.pre")
+assert slot >= 0, "client.tick.pre slot not found"
+off = slot + 48  # target field
 d[off] ^= 0xFF
 open(out, "wb").write(d)
 p = json.load(open(patch_in))
@@ -238,17 +240,37 @@ mk_mod "$NEG/mod-lost" lost 0.1.0 "$NEG/body_lost.txt" "$ROOT/templates/mod-hell
 expect_fail "hook on unknown site" "declares no such site.*Available sites: client.tick.(post, client.tick.pre|pre, client.tick.post)" -- \
   "$H" build --baseline "$OUT/baseline.exe" --map "$OUT/baseline.map" --mod "$NEG/mod-lost" --out "$NEG/lost.hpatch" --obj-dir "$OUT/obj"
 
-# 5. two mods subscribing to the same site (v0 single-subscriber limit)
+# 5. two mods subscribing to the same site: priority-ordered dispatch table
 cat > "$NEG/body_second.txt" <<'EOF'
 [[export]]
-symbol = "hello_on_tick"
+symbol = "hello2_on_tick"
 [[hook]]
 site = "client.tick.pre"
-symbol = "hello_on_tick"
+symbol = "hello2_on_tick"
+priority = 10
 EOF
-mk_mod "$NEG/mod-hello2" hello2 0.1.0 "$NEG/body_second.txt" "$ROOT/templates/mod-hello/src/lib.rs"
-expect_fail "two subscribers on one site (v0 limit, not silently mis-linked)" "only supports one subscriber" -- \
-  "$H" build --baseline "$OUT/baseline.exe" --map "$OUT/baseline.map" --mod "$ROOT/templates/mod-hello" --mod "$NEG/mod-hello2" --out "$NEG/two.hpatch" --obj-dir "$OUT/obj"
+python3 - "$ROOT/templates/mod-hello/src/lib.rs" "$NEG/hello2.rs" <<'PY'
+import sys
+src = open(sys.argv[1]).read().replace("hello_on_tick", "hello2_on_tick")
+open(sys.argv[2], "w").write(src)
+PY
+mk_mod "$NEG/mod-hello2" hello2 0.1.0 "$NEG/body_second.txt" "$NEG/hello2.rs"
+"$H" build --baseline "$OUT/baseline.exe" --map "$OUT/baseline.map" \
+  --mod "$ROOT/templates/mod-hello" --mod "$NEG/mod-hello2" \
+  --out "$OUT/two-subscribers.hpatch" --apply-out "$OUT/baseline-two.exe" --verify \
+  --obj-dir "$OUT/obj" > "$OUT/build_two.log"
+grep -q "verify .*baseline-two.exe: OK" "$OUT/build_two.log" || die "same-site dispatch patch verify failed"
+python3 "$ROOT/scripts/verify_moded.py" "$OUT/baseline-two.exe" "$OUT/two-subscribers.hpatch" > "$OUT/pyverify_two.log"
+pass "two subscribers on client.tick.pre packed into one ABI v2 dispatch table"
+python3 - "$OUT/two-subscribers.hpatch" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1]))
+slot = [x for x in p["patches"] if x["site"] == "client.tick.pre"][0]
+assert slot.get("new_flags_value"), slot
+assert slot.get("expected_flags_hex") == "0000000000000000", slot
+blob = bytes.fromhex(p["new_section"]["bytes_hex"])
+assert b"GRAFTSUB" in blob, "dispatch table magic missing"
+PY
 
 # 6. missing required dependency
 cat > "$NEG/body_needy.txt" <<'EOF'

@@ -309,22 +309,31 @@ define_site! {
 
 #[inline]
 fn slot_call0(slot: &RelinkSlot) {
-    let f: extern "C" fn() = unsafe { slot.get() };
-    f();
+    slot.call0::<()>();
 }
 
 #[inline]
 fn slot_call_str(slot: &RelinkSlot, s: &str) {
-    let f: extern "C" fn(*const u8, usize) = unsafe { slot.get() };
-    f(s.as_ptr(), s.len());
+    slot.call2::<*const u8, usize, ()>(s.as_ptr(), s.len());
 }
 
 #[inline]
 fn slot_call_screen(slot: &RelinkSlot, id: &str, menu: Option<&str>) {
-    let f: extern "C" fn(*const u8, usize, *const u8, usize, u32) = unsafe { slot.get() };
     match menu {
-        Some(m) => f(id.as_ptr(), id.len(), m.as_ptr(), m.len(), 1),
-        None => f(id.as_ptr(), id.len(), std::ptr::null(), 0, 0),
+        Some(m) => slot.call5::<*const u8, usize, *const u8, usize, u32, ()>(
+            id.as_ptr(),
+            id.len(),
+            m.as_ptr(),
+            m.len(),
+            1,
+        ),
+        None => slot.call5::<*const u8, usize, *const u8, usize, u32, ()>(
+            id.as_ptr(),
+            id.len(),
+            std::ptr::null(),
+            0,
+            0,
+        ),
     }
 }
 
@@ -600,9 +609,7 @@ impl BlockPart for RelinkBlockPart {
             pitch: 0.0,
             volume: 0.0,
         };
-        let f: extern "C" fn(*const u8, usize, *const u8, usize, u32, *mut SoundDefOutC) -> u32 =
-            unsafe { BLOCK_SOUND_TYPE.get() };
-        let overridden = f(
+        let overridden = BLOCK_SOUND_TYPE.call_first_u32_6(
             block_id.as_ptr(),
             block_id.len(),
             self.tag.as_ptr(),
@@ -641,9 +648,7 @@ impl BlockPart for RelinkBlockPart {
     fn play_hit_sound(&self, host: &mut dyn ClientHost, event: &mut PlayHitSoundEvent) -> Flow {
         let _guard = HostGuard::enter(host);
         let block_id: &str = if self.block.is_empty() { "" } else { self.block.as_str() };
-        let f: extern "C" fn(*const u8, usize, *const u8, usize) -> u32 =
-            unsafe { BLOCK_PLAY_HIT_SOUND.get() };
-        let played = f(
+        let played = BLOCK_PLAY_HIT_SOUND.call_first_u32_4(
             block_id.as_ptr(),
             block_id.len(),
             self.tag.as_ptr(),
@@ -743,8 +748,10 @@ impl Hooks for RelinkBridge {
         event: &mut ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         let _guard = HostGuard::enter(host);
-        let f: extern "C" fn(u32, f64) = unsafe { CLIENT_SCREEN_MOUSE_SCROLL_PRE.get() };
-        f(event.screen.menu.is_some() as u32, event.scroll[1]);
+        CLIENT_SCREEN_MOUSE_SCROLL_PRE.call2::<u32, f64, ()>(
+            event.screen.menu.is_some() as u32,
+            event.scroll[1],
+        );
         Flow::Continue
     }
 
@@ -754,9 +761,7 @@ impl Hooks for RelinkBridge {
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
         let _guard = HostGuard::enter(host);
-        let f: extern "C" fn(u32, *const u8, usize, i32) =
-            unsafe { CLIENT_SCREEN_MOUSE_BTN_PRE.get() };
-        f(
+        CLIENT_SCREEN_MOUSE_BTN_PRE.call4::<u32, *const u8, usize, i32, ()>(
             event.screen.menu.is_some() as u32,
             event.screen.id.as_ptr(),
             event.screen.id.len(),
@@ -771,22 +776,23 @@ impl Hooks for RelinkBridge {
         event: &mut ScreenMouseDraggedPreEvent<'_>,
     ) -> Flow {
         let _guard = HostGuard::enter(host);
-        let f: extern "C" fn(u32) = unsafe { CLIENT_SCREEN_MOUSE_DRAG_PRE.get() };
-        f(event.screen.menu.is_some() as u32);
+        CLIENT_SCREEN_MOUSE_DRAG_PRE.call1::<u32, ()>(event.screen.menu.is_some() as u32);
         Flow::Continue
     }
 
     fn mouse_scrolling(&self, host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
         let _guard = HostGuard::enter(host);
-        let f: extern "C" fn(f64) = unsafe { CLIENT_MOUSE_SCROLLING.get() };
-        f(event.scroll[1]);
+        CLIENT_MOUSE_SCROLLING.call1::<f64, ()>(event.scroll[1]);
         Flow::Continue
     }
 
     fn key_mapping_pre(&self, host: &mut dyn ClientHost, event: &mut KeyMappingPreEvent<'_>) -> Flow {
         let _guard = HostGuard::enter(host);
-        let f: extern "C" fn(*const u8, usize, u32) = unsafe { CLIENT_KEY_MAPPING_PRE.get() };
-        f(event.mapping.as_ptr(), event.mapping.len(), event.pressed as u32);
+        CLIENT_KEY_MAPPING_PRE.call3::<*const u8, usize, u32, ()>(
+            event.mapping.as_ptr(),
+            event.mapping.len(),
+            event.pressed as u32,
+        );
         Flow::Continue
     }
 
@@ -817,8 +823,11 @@ impl Hooks for RelinkBridge {
     ) -> Flow {
         let _guard = HostGuard::enter(host);
         let text = host.text_string(event.message).unwrap_or_default();
-        let f: extern "C" fn(u32, *const u8, usize) = unsafe { CLIENT_CHAT_RECEIVED.get() };
-        f(event.overlay as u32, text.as_ptr(), text.len());
+        CLIENT_CHAT_RECEIVED.call3::<u32, *const u8, usize, ()>(
+            event.overlay as u32,
+            text.as_ptr(),
+            text.len(),
+        );
         Flow::Continue
     }
 

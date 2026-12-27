@@ -28,7 +28,7 @@ use crate::pe::{self, DIR_BASERELOC, DIR_EXCEPTION, SCN_RELINK};
 use crate::site::{self, SlotInfo};
 use crate::symbols::SymbolMap;
 use crate::util::{align_up, hex_encode, read_u32, sha256_bytes, write_u32, write_u64};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub struct ModObject {
@@ -62,6 +62,49 @@ struct ParsedMod {
     obj_sha256: String,
     /// 1-based section index -> placement id (None when skipped or empty).
     sec_map: Vec<Option<usize>>,
+}
+
+struct HookSubscription {
+    mod_idx: usize,
+    symbol: String,
+    fn_rva: u32,
+    priority: i32,
+    dispatch: Option<String>,
+    before: Vec<String>,
+    after: Vec<String>,
+    arity: Option<u32>,
+}
+
+struct PlannedSite {
+    slot: SlotInfo,
+    subscribers: Vec<HookSubscription>,
+    table_rva: Option<u32>,
+}
+
+/// Counts top-level parameters in a documented `extern "C" fn(...)` signature.
+/// Returns `None` when the optional signature is absent or not parseable.
+fn infer_signature_arity(signature: Option<&str>) -> Option<u32> {
+    let signature = signature?;
+    let open = signature.find('(')?;
+    let close = signature.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    let args = signature[open + 1..close].trim();
+    if args.is_empty() {
+        return Some(0);
+    }
+    let mut depth = 0i32;
+    let mut commas = 0u32;
+    for c in args.chars() {
+        match c {
+            '(' | '<' | '[' => depth += 1,
+            ')' | '>' | ']' => depth -= 1,
+            ',' if depth == 0 => commas += 1,
+            _ => {}
+        }
+    }
+    Some(commas + 1)
 }
 
 /// How a COMDAT section must be treated when another object already placed the same key.
@@ -107,8 +150,7 @@ pub fn build_patch(
         .map_err(|_| "planned section RVA overflows 32 bits".to_string())?;
     let image_base = pe_info.image_base;
 
-    // ---- 0. Validate hooks against the baseline before doing heavy work. ----
-    let mut site_subscribers: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    // ---- 0. Validate hook site ids against the baseline before heavy work. ----
     for m in mods {
         for h in &m.manifest.hook {
             if !slots.contains_key(&h.site) {
@@ -121,23 +163,6 @@ pub fn build_patch(
                     if avail.is_empty() { "(none — was the baseline built with relink-site?)".to_string() } else { avail.join(", ") }
                 ));
             }
-            site_subscribers
-                .entry(h.site.clone())
-                .or_default()
-                .push((m.manifest.id.clone(), h.symbol.clone()));
-        }
-    }
-    for (site_id, subs) in &site_subscribers {
-        if subs.len() > 1 {
-            let who: Vec<String> = subs.iter().map(|(m, s)| format!("{m}::{s}")).collect();
-            return Err(format!(
-                "site {:?} has {} subscribers ({}), but this v0 packer only supports one subscriber \
-                 per site: multi-subscriber dispatch (priority / before / after) is planned in \
-                 the design doc section 3.6 and not implemented yet",
-                site_id,
-                subs.len(),
-                who.join(", ")
-            ));
         }
     }
 
@@ -398,6 +423,125 @@ pub fn build_patch(
         }
     }
 
+    // ---- 4.5 Group same-site hooks, order them and emit dispatch tables. ----
+    let mut hooks_by_site: BTreeMap<String, Vec<HookSubscription>> = BTreeMap::new();
+    for (mi, m) in mods.iter().enumerate() {
+        for h in &m.manifest.hook {
+            let Some(&(owner, fn_rva)) = declared_exports.get(&h.symbol) else {
+                return Err(format!(
+                    "mod {:?}: hook symbol {:?} is not a declared export",
+                    m.manifest.id, h.symbol
+                ));
+            };
+            if owner != mi {
+                return Err(format!(
+                    "mod {:?}: hook symbol {:?} resolves to an export of another mod",
+                    m.manifest.id, h.symbol
+                ));
+            }
+            let signature = m
+                .manifest
+                .export
+                .iter()
+                .find(|e| e.symbol == h.symbol)
+                .and_then(|e| e.signature.as_deref());
+            hooks_by_site.entry(h.site.clone()).or_default().push(HookSubscription {
+                mod_idx: mi,
+                symbol: h.symbol.clone(),
+                fn_rva,
+                priority: h.priority,
+                dispatch: h.dispatch.clone(),
+                before: h.before.clone(),
+                after: h.after.clone(),
+                arity: infer_signature_arity(signature),
+            });
+        }
+    }
+
+    let mut planned_sites: BTreeMap<String, PlannedSite> = BTreeMap::new();
+    let mut flag_reloc_rvas: Vec<u32> = Vec::new();
+    for (site_id, mut subscribers) in hooks_by_site {
+        let slot = slots[&site_id].clone();
+        if slot.target_ptr != slot.default_ptr {
+            return Err(format!(
+                "baseline slot {site_id:?} is already redirected (target 0x{:x} != default 0x{:x}); \
+                 is this baseline already a moded executable?",
+                slot.target_ptr, slot.default_ptr
+            ));
+        }
+        subscribers.sort_by_key(|s| (s.priority, s.mod_idx, s.symbol.clone()));
+
+        let mut policy = site::DISPATCH_POLICY_ALL;
+        let mut arity = 0u32;
+        let mut table_rva = None;
+        if subscribers.len() > 1 {
+            if slot.abi_version < site::SLOT_ABI_VERSION_DISPATCH {
+                return Err(format!(
+                    "site {site_id:?} has {} subscribers, but this baseline uses relink-site ABI v{}; \
+                     rebuild the baseline with the current Graft/relink-site to enable same-slot dispatch",
+                    subscribers.len(),
+                    slot.abi_version
+                ));
+            }
+            if subscribers.iter().any(|s| !s.before.is_empty() || !s.after.is_empty()) {
+                return Err(format!(
+                    "site {site_id:?}: per-hook before/after ordering is parsed but not implemented yet; \
+                     use integer `priority` (lower runs first) for v0 multi-subscriber ordering"
+                ));
+            }
+            let wants_first = subscribers
+                .iter()
+                .any(|s| s.dispatch.as_deref() == Some("first_handled"));
+            let wants_all = subscribers.iter().any(|s| s.dispatch.as_deref() == Some("all"));
+            if wants_first && wants_all {
+                return Err(format!(
+                    "site {site_id:?}: subscribers disagree on dispatch policy; \"all\" and \
+                     \"first_handled\" cannot be mixed on one slot"
+                ));
+            }
+            if wants_first {
+                policy = site::DISPATCH_POLICY_FIRST_HANDLED;
+            }
+            let known_arities: Vec<u32> = subscribers.iter().filter_map(|s| s.arity).collect();
+            if let Some(&first_arity) = known_arities.first() {
+                if known_arities.iter().any(|a| *a != first_arity) {
+                    return Err(format!(
+                        "site {site_id:?}: hook signatures have different parameter counts {known_arities:?}"
+                    ));
+                }
+                arity = first_arity;
+            }
+            let default_rva = slot.default_rva.ok_or_else(|| {
+                format!("site {site_id:?}: default target is outside the baseline image")
+            })?;
+
+            let table_off = align_up(blob.len() as u64, 4) as usize;
+            blob.resize(table_off, 0);
+            let this_table_rva = planned_rva + table_off as u32;
+            let mut table = Vec::with_capacity(28 + subscribers.len() * 4);
+            table.extend_from_slice(site::DISPATCH_MAGIC);
+            for value in [
+                site::DISPATCH_VERSION,
+                policy,
+                arity,
+                subscribers.len() as u32,
+                this_table_rva,
+                default_rva,
+            ] {
+                table.extend_from_slice(&value.to_le_bytes());
+            }
+            for sub in &subscribers {
+                table.extend_from_slice(&sub.fn_rva.to_le_bytes());
+            }
+            blob.extend_from_slice(&table);
+            table_rva = Some(this_table_rva);
+            flag_reloc_rvas.push(slot.rva + 64);
+        }
+
+        let _ = (policy, arity); // Values were encoded in the table bytes above.
+        planned_sites.insert(site_id, PlannedSite { slot, subscribers, table_rva });
+    }
+
     // ---- 5. Merge exception table (.pdata). ----
     let mut rf_entries: Vec<[u32; 3]> = Vec::new();
     let (orig_pd_rva, orig_pd_size) = pe_info.data_dir(DIR_EXCEPTION);
@@ -460,56 +604,65 @@ pub fn build_patch(
     }
 
     // ---- 6. Merge base relocation table. ----
-    new_reloc_rvas.sort_unstable();
-    new_reloc_rvas.dedup();
-    if !new_reloc_rvas.is_empty() {
+    // Rebuild page blocks so a slot-flags relocation joins the baseline block for its existing
+    // page instead of emitting a second block with the same page RVA.
+    let mut reloc_pages: BTreeMap<u32, BTreeSet<u16>> = BTreeMap::new();
+    let (orig_rel_rva, orig_rel_size) = pe_info.data_dir(DIR_BASERELOC);
+    if orig_rel_rva != 0 && orig_rel_size > 0 {
+        let Some(off) = pe_info.rva_to_offset(orig_rel_rva) else {
+            return Err(format!(
+                "baseline base-relocation directory (rva 0x{orig_rel_rva:x}) does not map to file data"
+            ));
+        };
+        let size = orig_rel_size as usize;
+        if off + size > baseline_data.len() {
+            return Err("baseline base-relocation directory exceeds file size".into());
+        }
+        let mut pos = 0usize;
+        while pos + 8 <= size {
+            let page = read_u32(baseline_data, off + pos)?;
+            let bsize = read_u32(baseline_data, off + pos + 4)? as usize;
+            if page == 0 && bsize == 0 {
+                break; // trailing padding
+            }
+            if bsize < 8 || bsize % 4 != 0 || pos + bsize > size {
+                return Err(format!(
+                    "baseline .reloc has a malformed block at offset 0x{pos:x} (page 0x{page:x}, size 0x{bsize:x})"
+                ));
+            }
+            let entries = reloc_pages.entry(page).or_default();
+            let count = (bsize - 8) / 2;
+            for i in 0..count {
+                let raw = u16::from_le_bytes([
+                    baseline_data[off + pos + 8 + i * 2],
+                    baseline_data[off + pos + 9 + i * 2],
+                ]);
+                if raw >> 12 == 0 {
+                    continue; // padding
+                }
+                entries.insert(raw);
+            }
+            pos += bsize;
+        }
+    }
+    for rva in new_reloc_rvas.iter().copied().chain(flag_reloc_rvas.iter().copied()) {
+        let entry = (10u16 << 12) | ((rva & 0x0FFF) as u16); // IMAGE_REL_BASED_DIR64
+        reloc_pages.entry(rva & !0xFFF).or_default().insert(entry);
+    }
+    if !reloc_pages.is_empty() {
         let table_off = align_up(blob.len() as u64, 4);
         blob.resize(table_off as usize, 0);
         let mut table: Vec<u8> = Vec::new();
-        let (orig_rel_rva, orig_rel_size) = pe_info.data_dir(DIR_BASERELOC);
-        if orig_rel_rva != 0 && orig_rel_size > 0 {
-            let Some(off) = pe_info.rva_to_offset(orig_rel_rva) else {
-                return Err(format!(
-                    "baseline base-relocation directory (rva 0x{orig_rel_rva:x}) does not map to file data"
-                ));
-            };
-            let size = orig_rel_size as usize;
-            if off + size > baseline_data.len() {
-                return Err("baseline base-relocation directory exceeds file size".into());
-            }
-            // Validate block structure so we never emit a corrupt table.
-            let mut pos = 0usize;
-            while pos + 8 <= size {
-                let page = read_u32(baseline_data, off + pos)?;
-                let bsize = read_u32(baseline_data, off + pos + 4)? as usize;
-                if page == 0 && bsize == 0 {
-                    break; // trailing padding
-                }
-                if bsize < 8 || bsize % 4 != 0 || pos + bsize > size {
-                    return Err(format!(
-                        "baseline .reloc has a malformed block at offset 0x{pos:x} (page 0x{page:x}, size 0x{bsize:x})"
-                    ));
-                }
-                pos += bsize;
-            }
-            table.extend_from_slice(&baseline_data[off..off + size]);
-        }
-        // New blocks: group DIR64 entries by 4 KiB page (pages are ascending, all in new section).
-        let mut pages: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
-        for &rva in &new_reloc_rvas {
-            pages.entry(rva & !0xFFF).or_default().push((rva & 0xFFF) as u16);
-        }
-        for (page, mut offs) in pages {
-            offs.sort_unstable();
-            let entries = if offs.len() % 2 == 1 { offs.len() + 1 } else { offs.len() };
-            let block_size = (8 + entries * 2) as u32;
+        for (page, offsets) in &reloc_pages {
+            let count = offsets.len();
+            let padded = if count % 2 == 1 { count + 1 } else { count };
+            let block_size = (8 + padded * 2) as u32;
             table.extend_from_slice(&page.to_le_bytes());
             table.extend_from_slice(&block_size.to_le_bytes());
-            for o in &offs {
-                let e: u16 = (10u16 << 12) | (o & 0x0FFF); // IMAGE_REL_BASED_DIR64
-                table.extend_from_slice(&e.to_le_bytes());
+            for entry in offsets {
+                table.extend_from_slice(&entry.to_le_bytes());
             }
-            if entries > offs.len() {
+            if padded > count {
                 table.extend_from_slice(&0u16.to_le_bytes()); // ABSOLUTE padding
             }
         }
@@ -522,13 +675,55 @@ pub fn build_patch(
         });
     }
 
-    // ---- 7. Slot patches. ----
+    // ---- 7. Slot patches and per-mod hook metadata. ----
     let mut patches: Vec<SlotPatch> = Vec::new();
+    for (site_id, planned) in &planned_sites {
+        let slot = &planned.slot;
+        let field_off = slot.file_offset + 48;
+        let expected_old = &baseline_data[field_off..field_off + 8];
+        let first = &planned.subscribers[0];
+        let (mod_id, symbol) = if planned.subscribers.len() == 1 {
+            (
+                mods[first.mod_idx].manifest.id.clone(),
+                first.symbol.clone(),
+            )
+        } else {
+            (
+                "graft:dispatch".to_string(),
+                format!(
+                    "{}+{}",
+                    first.symbol,
+                    planned.subscribers.len() - 1
+                ),
+            )
+        };
+        let expected_flags_hex = if planned.table_rva.is_some() {
+            Some(hex_encode(
+                &baseline_data[slot.file_offset + 64..slot.file_offset + 72],
+            ))
+        } else {
+            None
+        };
+        let new_flags_value = planned
+            .table_rva
+            .map(|rva| image_base.wrapping_add(rva as u64));
+        patches.push(SlotPatch {
+            kind: "slot".into(),
+            site: site_id.clone(),
+            mod_id,
+            symbol,
+            field_rva: slot.target_field_rva(),
+            expected_old_hex: hex_encode(expected_old),
+            new_target_rva: first.fn_rva,
+            expected_flags_hex,
+            new_flags_value,
+        });
+    }
+
     let mut mod_infos: Vec<ModInfo> = Vec::with_capacity(mods.len());
     for (mi, m) in mods.iter().enumerate() {
         let mut hooks = Vec::new();
         for h in &m.manifest.hook {
-            let slot = &slots[&h.site];
             let Some(&(owner, fn_rva)) = declared_exports.get(&h.symbol) else {
                 return Err(format!(
                     "mod {:?}: hook symbol {:?} is not a declared export",
@@ -537,32 +732,14 @@ pub fn build_patch(
             };
             if owner != mi {
                 return Err(format!(
-                    "mod {:?}: hook symbol {:?} resolves to export of another mod",
+                    "mod {:?}: hook symbol {:?} resolves to an export of another mod",
                     m.manifest.id, h.symbol
-                ));
-            }
-            let field_off = slot.file_offset + 48;
-            let expected_old = &baseline_data[field_off..field_off + 8];
-            if slot.target_ptr != slot.default_ptr {
-                return Err(format!(
-                    "baseline slot {:?} is already redirected (target 0x{:x} != default 0x{:x}); \
-                     is this baseline already a moded executable?",
-                    h.site, slot.target_ptr, slot.default_ptr
                 ));
             }
             hooks.push(HookInfo {
                 site: h.site.clone(),
                 symbol: h.symbol.clone(),
                 fn_rva,
-            });
-            patches.push(SlotPatch {
-                kind: "slot".into(),
-                site: h.site.clone(),
-                mod_id: m.manifest.id.clone(),
-                symbol: h.symbol.clone(),
-                field_rva: slot.target_field_rva(),
-                expected_old_hex: hex_encode(expected_old),
-                new_target_rva: fn_rva,
             });
         }
         mod_infos.push(ModInfo {

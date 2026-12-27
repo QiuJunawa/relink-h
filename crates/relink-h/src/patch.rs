@@ -132,8 +132,16 @@ pub struct SlotPatch {
     /// The 8 bytes that must currently be there (hex, 16 chars).
     pub expected_old_hex: String,
     /// RVA of the function to install; the field is written as `image_base + new_target_rva`.
+    /// For a multi-subscriber dispatch table this is the first handler RVA; the runtime uses
+    /// `flags` to find the complete table.
     #[serde(rename = "new_target_rva")]
     pub new_target_rva: u32,
+    /// Optional expected original `flags` qword (usually zero) for ABI v2 dispatch tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_flags_hex: Option<String>,
+    /// Optional absolute VA to write into the slot's `flags` field (`slot_rva + 64`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_flags_value: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +195,23 @@ impl Hpatch {
                 Ok(b) if b.len() == 8 => {}
                 Ok(b) => errs.push(format!("patch for {:?}: expected_old_hex is {} bytes, want 8", p.site, b.len())),
                 Err(e) => errs.push(format!("patch for {:?}: expected_old_hex: {e}", p.site)),
+            }
+            if let Some(expected_flags) = &p.expected_flags_hex {
+                match crate::util::hex_decode(expected_flags) {
+                    Ok(b) if b.len() == 8 => {}
+                    Ok(b) => errs.push(format!(
+                        "patch for {:?}: expected_flags_hex is {} bytes, want 8",
+                        p.site,
+                        b.len()
+                    )),
+                    Err(e) => errs.push(format!("patch for {:?}: expected_flags_hex: {e}", p.site)),
+                }
+            }
+            if p.new_flags_value.is_some() && p.expected_flags_hex.is_none() {
+                errs.push(format!(
+                    "patch for {:?}: new_flags_value requires expected_flags_hex",
+                    p.site
+                ));
             }
         }
         for d in &self.directories {
@@ -310,6 +335,8 @@ mod tests {
                 field_rva: 0x1100,
                 expected_old_hex: "0000000000000000".into(),
                 new_target_rva: 0x2000,
+                expected_flags_hex: None,
+                new_flags_value: None,
             }],
             directories: vec![DirEntry {
                 index: 3,

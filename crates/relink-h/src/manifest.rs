@@ -73,6 +73,12 @@ pub struct HookDecl {
     /// Lower runs first among subscribers of the same site.
     #[serde(default)]
     pub priority: i32,
+    /// Same-site dispatch policy. `all` calls every subscriber; `first_handled` stops at the
+    /// first non-zero `u32` result and otherwise calls the baseline default. When omitted,
+    /// multi-subscriber sites use `all` unless a subscriber explicitly requests
+    /// `first_handled`.
+    #[serde(default)]
+    pub dispatch: Option<String>,
     #[serde(default)]
     pub before: Vec<String>,
     #[serde(default)]
@@ -258,6 +264,14 @@ impl ModManifest {
                     "hook site {:?} must be ASCII and at most 31 bytes",
                     h.site
                 ));
+            }
+            if let Some(policy) = &h.dispatch {
+                if policy != "all" && policy != "first_handled" {
+                    errs.push(format!(
+                        "hook for site {:?} has unsupported dispatch policy {:?} (expected \"all\" or \"first_handled\")",
+                        h.site, policy
+                    ));
+                }
             }
             if h.symbol.is_empty() {
                 errs.push(format!("hook for site {:?} has an empty `symbol`", h.site));

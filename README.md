@@ -93,7 +93,7 @@ cd relink-h
 ./scripts/selftest.sh
 ```
 
-脚本流程：编 `relink-h` + `relink-site`（no_std rlib）→ `rustc --emit=obj` 编合成基线 → `rust-lld -flavor link` 链出带 `.pdata/.reloc/DYNAMIC_BASE` 的 PE32+ → `sites`/`inspect`/`doctor` → 编译 `mod-hello` → `build` 生成 `hello.hpatch` 并 `apply` 出 `baseline-hello.exe` → `verify` + `verify_moded.py` + `objdump` 检查调用目标 → 两模组（`extra` 依赖 `hello`，故意反序传入）→ 跨模组调用修正为 `call 0x140006000`、异常表/重定位表合并校验、`--keep-aslr` 校验 → `new-mod` → 13 个负例（错误基线、已改过的 exe、槽位字节被改、未知 site、同 site 双订阅、缺依赖、版本不匹配、环、冲突、导出未定义、未解析外部符号、重复导出、清单缺 export）。
+脚本流程：编 `relink-h` + `relink-site`（no_std rlib）→ `rustc --emit=obj` 编合成基线 → `rust-lld -flavor link` 链出带 `.pdata/.reloc/DYNAMIC_BASE` 的 PE32+ → `sites`/`inspect`/`doctor` → 编译 `mod-hello` → `build` 生成 `hello.hpatch` 并 `apply` 出 `baseline-hello.exe` → `verify` + `verify_moded.py` + `objdump` 检查调用目标 → 两模组（`extra` 依赖 `hello`，故意反序传入）→ 跨模组调用修正为 `call 0x140006000`、异常表/重定位表合并校验、`--keep-aslr` 校验 → `new-mod` → 13 个负例（错误基线、已改过的 exe、槽位字节被改、未知 site；同 site 双订阅会生成 ABI v2 分发表；其余覆盖缺依赖、版本不匹配、环、冲突、导出未定义、未解析外部符号、重复导出、清单缺 export）。
 
 ### 3.2 Windows：构建真实 Horizon 基线并跑第一个模组
 
@@ -153,9 +153,10 @@ signature = "extern \"C\" fn() -> u32"   # 可选，仅文档用途
 [[hook]]                       # 订阅基线槽位
 site = "client.tick.post"      # 基线里 define_site! 声明的 site id（ASCII ≤ 31 字节）
 symbol = "extra_on_tick"       # 必须是本模组 [[export]] 里的符号
-priority = 0                   # 可选（为 3.6 多订阅分发器预留；v0 单订阅，仅记录）
-before = []                    # 可选（同上，预留）
-after = []                     # 可选（同上，预留）
+priority = 0                   # 可选，同槽位多订阅时越小越先执行
+dispatch = "all"               # 可选：all（默认）或 first_handled（非零短路，否则回退默认）
+before = []                    # 可选，钩子级排序暂未启用；当前用 priority/模组依赖顺序
+after = []                     # 可选，同上
 
 [order]                        # 显式加载顺序约束（引用的模组必须存在）
 before = ["foo"]
@@ -189,10 +190,10 @@ after = ["hello"]
 | 0 | 8 | `magic` | `RLHSLOT1` |
 | 8 | 32 | `site_id` | ASCII，NUL 填充，≤ 31 字节；字符限定可打印且不含 `"` `\` |
 | 40 | 4 | `kind` | 1 = 调用槽（`target` 是 `extern "C"` 函数指针） |
-| 44 | 4 | `abi_version` | 1 |
-| 48 | 8 | `target` | 当前目标函数指针——**补丁只改这 8 字节** |
+| 44 | 4 | `abi_version` | 1 或 2；多订阅表需要 2 |
+| 48 | 8 | `target` | 当前目标函数指针；多订阅时指向第一个处理器，完整表由 `flags` 给出 |
 | 56 | 8 | `default_target` | 原始实现指针，永不改 |
-| 64 | 8 | `flags` | 保留，0 |
+| 64 | 8 | `flags` | 单订阅为 0；ABI v2 多订阅时存分发表绝对 VA |
 
 `relink-h sites` 扫描全文找魔数并校验 `kind/abi/site_id/零填充`，同一个 site id 出现两次报错；无效魔数命中（比如代码里的字符串常量）计入 `rejected` 忽略。
 
@@ -208,7 +209,16 @@ relink_site::define_site! {
 let v: u32 = CLIENT_TICK_PRE.call0();
 ```
 
-`relink-site` 用 `AtomicPtr<()>` 存指针（`static` 初始化不能把函数指针转整数，裸指针又不是 `Sync`）。无 mod 时 `target == default_target`；打了补丁后 `target = image_base + 模组函数 RVA`，`is_default()` 变 false。
+`relink-site` 用 `AtomicPtr<()>` 存指针（`static` 初始化不能把函数指针转整数，裸指针又不是 `Sync`）。无 mod 时 `target == default_target`；单订阅补丁把 `target` 改成模组函数 RVA。
+
+多订阅时，打包器在 `.relink` 节生成 `GRAFTSUB` 表（策略、参数数、处理器 RVA、默认函数 RVA），把表 VA 写入 `flags`，并为该字段追加 DIR64 重定位。基线调用点使用对应元数的方法：
+
+```rust
+CLIENT_TICK_POST.call0::<()>();                 // all：依次通知
+BLOCK_HIT.call_first_u32_4(a, b, c, d);        // first_handled：非零短路，全零回退默认
+```
+
+`call0..call8` 用泛型保留整数/指针/浮点参数的 Windows x64 寄存器类别；复杂结构仍按 `#[repr(C)]` 指针传递。旧基线 ABI v1 只能单订阅，多订阅打包会明确要求重编基线。
 
 ### 6.3 模组侧用法
 
