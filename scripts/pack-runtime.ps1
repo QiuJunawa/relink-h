@@ -32,6 +32,8 @@ param(
     [string]$Commit = "",
     [switch]$ExternalResources,
     [switch]$NoZip,
+    [switch]$NoChecksum,
+    [switch]$AllowNoPatch,
     [switch]$Force
 )
 
@@ -226,6 +228,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $resourcesPath "horizon-resources.js
 Write-Info ("资源目录: " + $resourcesPath)
 
 # ---------------------------------------------------------------- 补丁选择
+$patchPath = ""
+$patchInfo = $null
 if (-not [string]::IsNullOrWhiteSpace($Patch)) {
     $patchPath = Get-NormalizedPath $Patch
     if (-not $patchPath -or -not (Test-Path -LiteralPath $patchPath -PathType Leaf)) {
@@ -256,8 +260,13 @@ if (-not [string]::IsNullOrWhiteSpace($Patch)) {
         }
     }
     if ($candidates.Count -eq 0) {
-        Stop-Pack ("relink-dist 下没有与当前基线匹配的 .hpatch。请先运行 relink-h build 生成补丁，或用 -Patch 指定。")
+        if ($AllowNoPatch) {
+            Write-Host "[pack-runtime] 警告: 未找到匹配补丁；将生成不内置模组的通用运行时。玩家可把一个组合 .hpatch 放入 mods\。" -ForegroundColor Yellow
+        } else {
+            Stop-Pack ("relink-dist 下没有与当前基线匹配的 .hpatch。请先运行 relink-h build 生成补丁，用 -Patch 指定，或加 -AllowNoPatch 打包通用空运行时。")
+        }
     }
+    if ($candidates.Count -gt 0) {
     $sorted = @($candidates | Sort-Object -Property @{Expression="ModCount";Descending=$true}, @{Expression="CreatedUnix";Descending=$true}, @{Expression="Modified";Descending=$true})
     $chosen = $sorted[0]
     $patchPath = $chosen.Path
@@ -268,6 +277,7 @@ if (-not [string]::IsNullOrWhiteSpace($Patch)) {
         foreach ($other in $sorted[1..($sorted.Count - 1)]) {
             Write-Info ("  - " + (Split-Path -Leaf $other.Path) + " (" + $other.ModCount + " 个模组)")
         }
+    }
     }
 }
 
@@ -355,13 +365,29 @@ $stamp = [Guid]::NewGuid().ToString("N").Substring(0, 8)
 $staging = Join-Path $outParent (".graft-runtime-pack-" + $stamp)
 $script:stagingPath = $staging
 New-Item -ItemType Directory -Path (Join-Path $staging "mods") -Force | Out-Null
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$utf8Bom = New-Object System.Text.UTF8Encoding($true)
 
 try {
     # ------------------------------------------------------------ 复制启动器/基线/补丁
     Write-Step "复制启动器与基线..."
     Copy-Item -LiteralPath $launcherPath -Destination (Join-Path $staging "graft-launcher.exe") -Force
     Copy-Item -LiteralPath $baselinePath -Destination (Join-Path $staging "horizon-baseline.exe") -Force
-    Copy-Item -LiteralPath $patchPath -Destination (Join-Path $staging "mods\bundle.hpatch") -Force
+    if ($patchPath) {
+        Copy-Item -LiteralPath $patchPath -Destination (Join-Path $staging "mods\bundle.hpatch") -Force
+    } else {
+        $modsReadme = @"
+把组合补丁放在这个目录：
+
+  mods\bundle.hpatch
+
+当前启动器一次只应用一个组合 .hpatch。多个源码模组请在构建时重复 --mod，
+由 relink-h build 合成一个 bundle.hpatch。
+
+带 horizon-mod.toml 的资源包目录也可以放在 mods\ 下，启动器会自动作为 dev-mod 挂载。
+"@
+        [System.IO.File]::WriteAllText((Join-Path $staging "mods\README.txt"), $modsReadme.Replace("`n", "`r`n"), $utf8Bom)
+    }
 
     # ------------------------------------------------------------ 复制资源包
     $devNames = @()
@@ -434,9 +460,8 @@ try {
     $manifest["baseline_size"] = $baselineSize
     $manifest["resources"] = $resourcesField
     $manifest["dev_mods"] = [string[]]$devNames
+    $manifest["bundled_patch"] = if ($patchPath) { "mods/bundle.hpatch" } else { $null }
     $json = $manifest | ConvertTo-Json -Depth 6
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $utf8Bom = New-Object System.Text.UTF8Encoding($true)
     [System.IO.File]::WriteAllText((Join-Path $staging "runtime.json"), $json + "`n", $utf8NoBom)
 
     # ------------------------------------------------------------ 启动脚本 / 说明
@@ -457,6 +482,24 @@ exit /b %CODE%
 "@
     [System.IO.File]::WriteAllText((Join-Path $staging "start-graft.cmd"), $startCmd.Replace("`n", "`r`n"), $utf8NoBom)
 
+    if ($patchPath) {
+        $firstStartText = @"
+首次启动
+  启动器会把 mods\bundle.hpatch 合并进基线并写入 cache\，只做一次（约 30-60 秒）；
+  之后只要补丁和基线不变，启动器直接复用 cache 里的 moded exe，秒开。
+  合并后的第一次启动会显示一次合并加载界面；后续启动不再显示。
+"@
+        $modsLine = "  mods\bundle.hpatch     组合模组补丁"
+    } else {
+        $firstStartText = @"
+模组安装
+  本包是通用运行时，未内置模组补丁。把与基线匹配的唯一一个组合 .hpatch 放入 mods\，
+  然后启动即可。增删或更换补丁后，启动器会自动重新合并。
+  当前不支持在 mods\ 中同时放多个互相独立的 .hpatch；多模组请在构建时合成 bundle。
+"@
+        $modsLine = "  mods\                  组合补丁与资源包目录"
+    }
+
     $readmeText = @"
 Graft 运行时包 $RuntimeId（Horizon $HorizonVersion）
 ============================================================
@@ -468,16 +511,13 @@ Graft 运行时包 $RuntimeId（Horizon $HorizonVersion）
   2) 或在命令行运行：
        graft-launcher.exe run
 
-首次启动
-  启动器会把 mods\bundle.hpatch 合并进基线并写入 cache\，只做一次（约 30-60 秒）；
-  之后只要补丁和基线不变，启动器直接复用 cache 里的 moded exe，秒开。
-  合并后的第一次启动会显示一次合并加载界面；后续启动不再显示。
+$firstStartText
 
 目录说明
   graft-launcher.exe     命令行启动器
   runtime.json           运行时清单（基线校验、资源路径）
   horizon-baseline.exe   预构建 Graft/Horizon 基线（不要手改）
-  mods\bundle.hpatch     组合模组补丁
+$modsLine
   resources\             Horizon 游戏资源（若打包时选择外部资源则无此项）
   <资源包>\             模组资源包（音效/翻译/贴图等）
   cache\                 首次运行后自动生成，可随时删除重建
@@ -497,12 +537,19 @@ Graft 运行时包 $RuntimeId（Horizon $HorizonVersion）
 
     # ------------------------------------------------------------ 压缩 zip
     $zipPath = ""
+    $checksumPath = ""
     if (-not $NoZip) {
         Write-Step "压缩运行时 zip（基线约 200MB，可能需要一点时间）..."
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zipPath = $outFull + ".zip"
         if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
         [System.IO.Compression.ZipFile]::CreateFromDirectory($outFull, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+        if (-not $NoChecksum) {
+            $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumPath = $zipPath + ".sha256"
+            $checksumLine = $zipHash + "  " + (Split-Path -Leaf $zipPath) + "`n"
+            [System.IO.File]::WriteAllText($checksumPath, $checksumLine, $utf8NoBom)
+        }
     }
 
     # ------------------------------------------------------------ 汇总
@@ -512,6 +559,14 @@ Graft 运行时包 $RuntimeId（Horizon $HorizonVersion）
     if ($zipPath) {
         $zipSize = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)
         Write-Info ("压缩包     : " + $zipPath + " (" + $zipSize + " MB)")
+        if ($checksumPath) {
+            Write-Info ("SHA256     : " + $checksumPath)
+        }
+        Write-Host ""
+        Write-Host "上传 GitHub Release（确认 tag 后执行）：" -ForegroundColor Cyan
+        Write-Host ("  gh release create runtime-" + $RuntimeId + " `"$zipPath`"") -ForegroundColor Gray
+        if ($checksumPath) { Write-Host ("    `"$checksumPath`"") -ForegroundColor Gray }
+        Write-Host "    --repo QiuJunawa/relink-h --title `"Graft Runtime $RuntimeId`" --generate-notes" -ForegroundColor Gray
     }
     Write-Info ("启动器     : " + (Join-Path $outFull "graft-launcher.exe") + " run")
     Write-Info ("或双击     : " + (Join-Path $outFull "start-graft.cmd"))

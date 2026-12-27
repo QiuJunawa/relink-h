@@ -1496,7 +1496,7 @@ powershell -ExecutionPolicy Bypass -File baseline\build-baseline.ps1 `
 
 ## 13. 发布你的模组：怎么让别人加载
 
-先给结论：**Graft 当前没有“把文件丢进 `mods/` 自动加载”的运行时加载器**。别人要加载你的模组，走的还是同一条构建链——要么拿到你生成好的 `.hpatch` 并用 `relink-h apply` 打到自己那份基线 exe 上，要么拿到你的模组源码，自己用 `relink-h build` 重新生成 `.hpatch`。下面分别说明这两种发布方式。
+先给结论：普通玩家可以使用预构建的 **Graft 运行时包 + 命令行启动器**，不需要安装 Rust 或现场重建基线；模组作者仍需在开发机构建 `.hpatch`。如果接收者使用自己的 Horizon 基线，则要么拿到与该基线匹配的 `.hpatch` 并执行 `relink-h apply`，要么拿到模组源码后用 `relink-h build` 重新构建。下面分别说明。
 
 ### 13.1 先搞清楚别人“拿到什么才能跑”
 
@@ -1625,7 +1625,83 @@ README 里至少写清四件事：
 
 接收者仍然只需要 `relink-h.exe apply --patch bundle.hpatch ...`。目前没有“运行时动态插拔单个模组”的能力：增删模组后需要重新 `build` 一次 `.hpatch` 再 `apply`。
 
-### 13.6 合规、安全与常见坑
+### 13.6 开箱即用运行时包与 GitHub Release
+
+`scripts/pack-runtime.ps1` 会把以下内容整理成可直接压缩分发的目录：
+
+- `horizon-baseline.exe` 与 `runtime.json`（含基线 SHA-256、大小、Horizon 版本和 commit）；
+- `graft-launcher.exe` 与 `start-graft.cmd`；
+- 一个组合补丁 `mods\bundle.hpatch`，或使用 `-AllowNoPatch` 生成不含模组的通用底座；
+- Horizon `resources\` 和带 `horizon-mod.toml` 的模组资源目录；
+- 自动生成 zip 与 `<zip>.sha256`。
+
+在 Windows 打包机上，先确保启动器是最新代码；如果要发布多个模组，先把它们合成一个补丁：
+
+```powershell
+cd D:\relink-h-graft
+$env:CARGO_HOME = "D:\rust\cargo"
+$env:RUSTUP_HOME = "D:\rust\rustup"
+$env:Path = "D:\rust\cargo\bin;$env:Path"
+
+cargo build --release -p graft-launcher
+
+$dist = "D:\relink-h-work\relink-dist"
+.\target\release\relink-h.exe build `
+  --baseline "$dist\horizon-baseline.exe" `
+  --map "$dist\horizon-baseline.map" `
+  --mod templates\graft-demo `
+  --mod templates\mod-sounds `
+  --api-lib-dir target\x86_64-pc-windows-msvc\release `
+  --out "$dist\graft-bundle.hpatch" `
+  --apply-out "$dist\horizon-moded.exe" `
+  --verify
+```
+
+打包“固定模组组合”的玩家运行时：
+
+```powershell
+.\scripts\pack-runtime.ps1 `
+  -Workspace D:\relink-h-work `
+  -RuntimeId 26.3-r2 `
+  -HorizonVersion 26.3 `
+  -Patch D:\relink-h-work\relink-dist\graft-bundle.hpatch `
+  -DevMods D:\relink-h-work\relink-dist\sounds-assets `
+  -Commit <Horizon commit>
+```
+
+打包“不含具体模组”的通用底座（玩家之后把唯一一个组合 `.hpatch` 放进 `mods\`）：
+
+```powershell
+.\scripts\pack-runtime.ps1 `
+  -Workspace D:\relink-h-work `
+  -RuntimeId 26.3-base-r2 `
+  -AllowNoPatch
+```
+
+产物默认在：
+
+```text
+D:\relink-h-work\dist\GraftRuntime-26.3-r2\
+D:\relink-h-work\dist\GraftRuntime-26.3-r2.zip
+D:\relink-h-work\dist\GraftRuntime-26.3-r2.zip.sha256
+```
+
+上传到 GitHub Release 时，建议使用独立的 runtime tag，避免和源码版本混淆：
+
+```powershell
+gh release create runtime-26.3-r2 `
+  D:\relink-h-work\dist\GraftRuntime-26.3-r2.zip `
+  D:\relink-h-work\dist\GraftRuntime-26.3-r2.zip.sha256 `
+  --repo QiuJunawa/relink-h `
+  --title "Graft Runtime 26.3-r2" `
+  --generate-notes
+```
+
+当前启动器一次只接受一个组合 `.hpatch`。不要把多个互相独立的 `.hpatch` 一起丢进 `mods\`；多模组应在构建时通过多个 `--mod` 合成一个 bundle。资源包目录（含 `horizon-mod.toml`）可以和补丁并存。
+
+> **合规边界：** 完整运行时包含 Horizon 基线 exe 与游戏资源，只能在 Horizon 许可允许的范围内私下分发或发布。公开 GitHub Release 前必须确认许可；不确定时，Release 只上传 Graft 自身代码、`.hpatch`、SHA-256 和构建说明，让玩家使用自己的 Horizon 文件生成运行时。
+
+### 13.7 合规、安全与常见坑
 
 - **不要分发 Horizon 原版 exe 或 `horizon-moded.exe` 作为“模组”**。Horizon 产物受其许可约束；分发 moded exe 等于把游戏本体一起发了。只分发你自己的源码 / `.hpatch`，并让接收者自己准备基线。
 - **`.hpatch` 目前没有数字签名**，内容是明文 JSON 内嵌机器码。只从可信来源拿补丁；不放心就先在你自己的机器上 `relink-h apply --verify` 检查。
@@ -1633,7 +1709,7 @@ README 里至少写清四件事：
 - **接收者不需要 Rust 工具链**（方式 A），但需要 `relink-h.exe`；如果对方没有 CLI，就发源码让对方按第 4 节生成。
 - **不要把基线 SHA 写死成“最新版”**。每次发布前重新算一次 `Get-FileHash horizon-baseline.exe -Algorithm SHA256`，写进 README 和 `SHA256SUMS.txt`。
 - **发布前先自测**：在一台干净目录里只放 `horizon-baseline.exe`、`relink-h.exe`、`.hpatch` 和运行资源，跑一遍 `apply --verify --launch`，确认离开你的开发目录也能启动。
-- **如果以后有了运行时加载器**：可以在 `mods/` 里放 `.hpatch` 自动应用/卸载，但那是后续功能；当前请按本节的手动 `apply` 流程发布。
+- **运行时启动器不是任意多补丁合并器**：`graft-launcher` 能自动应用 `mods/` 中的一个组合补丁并缓存 moded exe，但多个独立 `.hpatch` 的自动合并、依赖求解和卸载仍是后续能力；当前多模组请在构建侧合成 bundle。
 
 ---
 
