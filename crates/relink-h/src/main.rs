@@ -4,6 +4,7 @@
 
 use relink_h::apply::{apply_patch_file, verify_applied};
 use relink_h::manifest::ModManifest;
+use relink_h::merge::merge_link_patches;
 use relink_h::pack::{build_patch, ModObject};
 use relink_h::patch::Hpatch;
 use relink_h::pe;
@@ -33,6 +34,8 @@ USAGE:\n\
       [--api-lib-dir <dir containing libgraft.rlib + libgraft_abi.rlib>]\n\
   relink-h apply --patch <patch.hpatch> --baseline <exe> --out <moded.exe>\n\
       [--keep-aslr] [--launch] [--verify]\n\
+  relink-h merge --baseline <exe> --patch <a.hpatch> --patch <b.hpatch> --out <bundle.hpatch>\n\
+      [--apply-out <moded.exe>] [--verify] [--keep-aslr]\n\
 \n\
 Workflow:\n\
   1. relink-h build   compiles each mod (rustc --emit=obj), resolves deps/load order,\n\
@@ -125,6 +128,7 @@ fn main() {
         "new-mod" => cmd_new_mod(rest),
         "build" => cmd_build(rest),
         "apply" => cmd_apply(rest),
+        "merge" => cmd_merge(rest),
         other => Err(format!("unknown subcommand {other:?} (try `relink-h --help`)")),
     };
     if let Err(e) = result {
@@ -782,6 +786,76 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
             return Err(format!("{} exited with {status}", out_path.display()));
         }
         println!("{} exited successfully", out_path.display());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// merge
+// ---------------------------------------------------------------------------------------------
+
+fn cmd_merge(args: &[String]) -> Result<(), String> {
+    let p = ArgParser::parse(args)?;
+    let baseline_path = PathBuf::from(p.required("baseline")?);
+    let out_path = PathBuf::from(p.required("out")?);
+    let patch_paths = p.many("patch");
+    if patch_paths.is_empty() {
+        return Err("merge requires at least one --patch <file.hpatch>".into());
+    }
+    let keep_aslr = p.flag("keep-aslr");
+    let do_verify = p.flag("verify");
+
+    let baseline_data = fs::read(&baseline_path)
+        .map_err(|e| format!("cannot read baseline {}: {e}", baseline_path.display()))?;
+
+    let mut patches = Vec::with_capacity(patch_paths.len());
+    for raw in &patch_paths {
+        let path = PathBuf::from(raw);
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read patch {}: {e}", path.display()))?;
+        let patch: Hpatch = serde_json::from_str(&text)
+            .map_err(|e| format!("{} is not a valid .hpatch package: {e}", path.display()))?;
+        println!("loaded {}", path.display());
+        patches.push(patch);
+    }
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let generator = format!("relink-h {VERSION} merge");
+    let packed = merge_link_patches(
+        &baseline_path,
+        &baseline_data,
+        &patches,
+        &generator,
+        now,
+    )?;
+    let patch = packed.patch;
+
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+    }
+    let json = serde_json::to_string_pretty(&patch).map_err(|e| format!("cannot serialize patch: {e}"))?;
+    fs::write(&out_path, json).map_err(|e| format!("cannot write {}: {e}", out_path.display()))?;
+    println!();
+    print!("{}", patch.summary());
+    println!(
+        "wrote merged bundle {} ({} bytes)",
+        out_path.display(),
+        fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0)
+    );
+
+    if let Some(out_exe) = p.one("apply-out")? {
+        let out_exe = PathBuf::from(out_exe);
+        let report = apply_patch_file(&baseline_path, &patch, &out_exe, keep_aslr)?;
+        print_apply_report(&report);
+        if do_verify {
+            verify_file(&out_exe, &patch)?;
+        }
+        write_fresh_marker(&out_exe)?;
     }
     Ok(())
 }

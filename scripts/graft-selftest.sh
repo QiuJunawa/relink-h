@@ -101,6 +101,46 @@ pass "graft-demo.hpatch built, applied, verify OK"
 python3 "$ROOT/scripts/verify_moded.py" "$OUT/baseline-graft.exe" "$OUT/graft-demo.hpatch" > "$OUT/pyverify.log"
 pass "independent verifier: $(tail -n1 "$OUT/pyverify.log")"
 
+banner "Merge two independently built .hpatch files"
+POST_DIR="$OUT/mod-post"
+mkdir -p "$POST_DIR/src"
+cat > "$POST_DIR/relink.mod.toml" <<'EOF'
+id = "post_test"
+name = "Post Test"
+version = "0.1.0"
+
+[[export]]
+symbol = "post_test_on_tick"
+
+[[hook]]
+site = "client.tick.post"
+symbol = "post_test_on_tick"
+EOF
+cat > "$POST_DIR/src/lib.rs" <<'EOF'
+#![no_std]
+
+unsafe extern "C" {
+    fn relink_site_log(ptr: *const u8, len: usize);
+}
+
+const MESSAGE: &[u8] = b"post";
+
+#[unsafe(no_mangle)]
+pub extern "C" fn post_test_on_tick() -> u32 {
+    unsafe { relink_site_log(MESSAGE.as_ptr(), MESSAGE.len()) };
+    11
+}
+EOF
+"$H" build --baseline "$OUT/baseline.exe" --map "$OUT/baseline.map" \
+  --mod "$POST_DIR" --out "$OUT/post-test.hpatch" --obj-dir "$OUT/obj-post" \
+  > "$OUT/post-build.log"
+"$H" merge --baseline "$OUT/baseline.exe" \
+  --patch "$OUT/graft-demo.hpatch" --patch "$OUT/post-test.hpatch" \
+  --out "$OUT/merged.hpatch" --apply-out "$OUT/baseline-merged.exe" --verify \
+  > "$OUT/merge.log"
+grep -q 'slots ok 2/2' "$OUT/merge.log" || die "merged patch did not verify both slots"
+pass "two linkable patches merged, applied and verified"
+
 if command -v objdump >/dev/null 2>&1; then
   objdump -d -M intel --section=.relink "$OUT/baseline-graft.exe" > "$OUT/graft.dis"
   for s in graft_debug_overlay_line graft_chat_send graft_current_player graft_key_register graft_player_info graft_host_call; do

@@ -27,7 +27,7 @@ relink-h build
    ├─ resolve：依赖/版本/冲突/加载顺序 → 拓扑序 + relink.lock
    ├─ pack：把各模组 COFF 目标文件排进一个新节（.relink），解析符号（对象内 / 跨模组导出 / 基线符号表），
    │        应用重定位（REL32 / ADDR64 / ADDR32NB），合并 .pdata 异常表与 .reloc 基址重定位表
-   └─ 输出 <mod>.hpatch（自包含 JSON：基线 SHA-256、新节机器码、槽位补丁、目录更新）
+   └─ 输出 <mod>.hpatch（自包含 JSON：基线 SHA-256、新节机器码、槽位补丁、目录更新、可重链接对象）
    ▼
 relink-h apply
    ├─ 校验基线 SHA-256 / 大小 / image base / 节布局
@@ -62,8 +62,9 @@ relink-h/
 │        ├─ symbols.rs                 基线符号表：MSVC/lld-link /MAP 或 JSON → name→RVA
 │        ├─ patch.rs                   .hpatch 格式定义 + 自校验
 │        ├─ pack.rs                    布局/符号解析/重定位/表合并/生成 .hpatch
+│        ├─ merge.rs                   多个 linkable .hpatch 的对象级重新链接合并
 │        ├─ apply.rs                   应用补丁（apply_to_bytes / apply_patch_file / verify_applied）
-│        └─ main.rs                    CLI（doctor/inspect/sites/resolve/new-mod/build/apply）
+│        └─ main.rs                    CLI（doctor/inspect/sites/resolve/new-mod/build/merge/apply）
 ├─ templates/
 │  ├─ mod-hello/                       模板模组：hook client.tick.pre，写日志，返回 42
 │  ├─ mod-extra/                       第二模板：require hello，调用 hello 的导出，hook client.tick.post，含 ADDR64 静态表
@@ -120,6 +121,7 @@ powershell -ExecutionPolicy Bypass -File baseline\build-baseline.ps1 -HorizonDir
 | `relink-h new-mod <id> [--dir <parent>] [--template <dir>]` | 从 `templates/mod-hello` 生成新模组目录并改写 id/name |
 | `relink-h build --baseline <exe> --mod <dir>... --out <patch.hpatch> [--map <file>] [--apply-out <moded.exe>] [--keep-aslr] [--verify] [--rustc <path>] [--target <triple>] [--edition 2024] [--obj-dir <dir>]` | 一站式：求解顺序 → 逐个 `rustc --emit=obj` → pack → 写 `.hpatch` →（可选）立即 apply + verify。obj 默认放 `<mod>/.relink/obj/<id>.obj` |
 | `relink-h apply --patch <patch.hpatch> --baseline <exe> --out <moded.exe> [--keep-aslr] [--launch] [--verify]` | 校验并应用补丁生成 moded exe；`--launch` 运行它（在 Windows 上即启动游戏） |
+| `relink-h merge --baseline <exe> --patch <a.hpatch> --patch <b.hpatch> --out <bundle.hpatch> [--apply-out <moded.exe>] [--verify]` | 合并多个新版 linkable 补丁；启动器在 `mods/` 发现多个补丁时执行同一套对象级重链接 |
 
 退出码：0 成功，1 失败（错误信息以 `error:` 开头写到 stderr）。`--map` 可给 MSVC `link.exe /MAP`、`lld-link /MAP` 的文本 map，或 JSON（`{"name": rva}` / `{"symbols": {...}}` / `[{"name": ..., "rva": ...}]`）。
 

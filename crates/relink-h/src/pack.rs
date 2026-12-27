@@ -21,7 +21,8 @@ use crate::coff::{
 };
 use crate::manifest::ModManifest;
 use crate::patch::{
-    BaselineRef, DirEntry, ExportInfo, HookInfo, Hpatch, ModInfo, NewSection, SlotPatch, HPATCH_FORMAT,
+    BaselineRef, DirEntry, ExportInfo, HookInfo, Hpatch, LinkBundle, LinkObject, ModInfo, NewSection,
+    SlotPatch, HPATCH_FORMAT,
 };
 use crate::pe::{self, DIR_BASERELOC, DIR_EXCEPTION, SCN_RELINK};
 use crate::site::{self, SlotInfo};
@@ -282,6 +283,7 @@ pub fn build_patch(
 
     // ---- 4. Apply relocations. ----
     let mut new_reloc_rvas: Vec<u32> = Vec::new(); // absolute RVAs in the new section needing DIR64
+    let mut referenced_baseline_symbols = BTreeMap::new();
     let mut reloc_count = 0usize;
     for (mi, pm) in parsed.iter().enumerate() {
         let mod_id = &mods[mi].manifest.id;
@@ -328,6 +330,7 @@ pub fn build_patch(
                             format!("{}::{} (export)", mods[owner].manifest.id, sym.name),
                         )
                     } else if let Some(&rva) = baseline_symbols.get(&sym.name) {
+                        referenced_baseline_symbols.insert(sym.name.clone(), rva);
                         (rva, format!("baseline:{}(0x{rva:x})", sym.name))
                     } else {
                         let mut hint = String::new();
@@ -573,6 +576,18 @@ pub fn build_patch(
     }
 
     // ---- 8. Assemble the patch. ----
+    let mut link_objects = Vec::with_capacity(mods.len());
+    for m in mods {
+        let manifest_toml = toml::to_string(&m.manifest)
+            .map_err(|e| format!("mod {:?}: cannot serialize manifest for link bundle: {e}", m.manifest.id))?;
+        link_objects.push(LinkObject {
+            mod_id: m.manifest.id.clone(),
+            version: m.manifest.version.clone(),
+            manifest_toml,
+            object_hex: hex_encode(&m.obj_bytes),
+        });
+    }
+
     let mut notes = Vec::new();
     notes.push(format!(
         "{} relocations applied across {} placed sections ({} COMDAT aliases deduplicated)",
@@ -619,6 +634,10 @@ pub fn build_patch(
         patches,
         directories,
         notes,
+        link_bundle: Some(LinkBundle {
+            baseline_symbols: referenced_baseline_symbols,
+            objects: link_objects,
+        }),
     };
     patch.validate().map_err(|e| format!("internal error: generated patch is invalid: {}", e.join("; ")))?;
     let _ = baseline_path;

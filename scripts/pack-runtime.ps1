@@ -381,8 +381,8 @@ try {
 
   mods\bundle.hpatch
 
-当前启动器一次只应用一个组合 .hpatch。多个源码模组请在构建时重复 --mod，
-由 relink-h build 合成一个 bundle.hpatch。
+新版启动器可合并多个由当前 relink-h 生成的 .hpatch；旧版最终补丁或抢占同一
+Hook 槽位的模组仍需在构建时用多个 --mod 合成一个 bundle.hpatch。
 
 带 horizon-mod.toml 的资源包目录也可以放在 mods\ 下，启动器会自动作为 dev-mod 挂载。
 "@
@@ -493,9 +493,9 @@ exit /b %CODE%
     } else {
         $firstStartText = @"
 模组安装
-  本包是通用运行时，未内置模组补丁。把与基线匹配的唯一一个组合 .hpatch 放入 mods\，
+  本包是通用运行时，未内置模组补丁。把与基线匹配的一个或多个 .hpatch 放入 mods\，
   然后启动即可。增删或更换补丁后，启动器会自动重新合并。
-  当前不支持在 mods\ 中同时放多个互相独立的 .hpatch；多模组请在构建时合成 bundle。
+  旧版补丁、缺少可重链接元数据的补丁，或抢占同一 Hook 槽位的模组，需要预先合成 bundle。
 "@
         $modsLine = "  mods\                  组合补丁与资源包目录"
     }

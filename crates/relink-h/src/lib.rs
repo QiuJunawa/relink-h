@@ -4,6 +4,7 @@
 pub mod apply;
 pub mod coff;
 pub mod manifest;
+pub mod merge;
 pub mod pack;
 pub mod patch;
 pub mod pe;

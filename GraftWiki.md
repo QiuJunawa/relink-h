@@ -1610,7 +1610,9 @@ README 里至少写清四件事：
 
 ### 13.5 多个模组一起加载
 
-一个 `.hpatch` 可以包含多个模组。构建时重复 `--mod` 即可，`resolve` 会读取各模组的 `relink.mod.toml` 做依赖、冲突和加载顺序求解，并生成 `relink.lock`：
+有两种方式。
+
+**方式一：构建期合成一个 bundle（推荐用于发布整合包）。** 一个 `.hpatch` 可以包含多个模组，构建时重复 `--mod`，`resolve` 会读取各模组的 `relink.mod.toml` 做依赖、冲突和加载顺序求解：
 
 ```powershell
 .\relink-h.exe build `
@@ -1623,7 +1625,23 @@ README 里至少写清四件事：
   --verify
 ```
 
-接收者仍然只需要 `relink-h.exe apply --patch bundle.hpatch ...`。目前没有“运行时动态插拔单个模组”的能力：增删模组后需要重新 `build` 一次 `.hpatch` 再 `apply`。
+**方式二：玩家 `mods\` 中放多个独立 `.hpatch`。** 新版启动器会读取每个补丁内嵌的可重链接对象和已解析基线符号，按依赖/加载顺序在本机重新链接成临时 bundle，再写入缓存。也可以在发布前用 CLI 预合并：
+
+```powershell
+.\relink-h.exe merge `
+  --baseline ...\horizon-baseline.exe `
+  --patch ...\fish.hpatch `
+  --patch ...\hud.hpatch `
+  --out ...\bundle.hpatch `
+  --apply-out ...\horizon-moded.exe `
+  --verify
+```
+
+限制：
+
+- 独立补丁必须由带 link bundle 的新版 `relink-h build` 生成；旧版“只有最终机器码”的 `.hpatch` 不能安全移位合并，仍需构建期合成或重新构建。
+- 多个模组仍不能同时订阅同一个槽位/Hook；当前槽位协议只有一个目标指针，合并时会明确报错。多订阅分发需要后续 trampoline/路线 B 插桩支持。
+- 目前没有运行时热插拔：增删补丁后启动器会重新合并并刷新缓存。
 
 ### 13.6 开箱即用运行时包与 GitHub Release
 
@@ -1697,7 +1715,7 @@ gh release create runtime-26.3-r2 `
   --generate-notes
 ```
 
-当前启动器一次只接受一个组合 `.hpatch`。不要把多个互相独立的 `.hpatch` 一起丢进 `mods\`；多模组应在构建时通过多个 `--mod` 合成一个 bundle。资源包目录（含 `horizon-mod.toml`）可以和补丁并存。
+启动器支持在 `mods\` 中放置多个由新版工具生成的 `.hpatch`，并在首次启动或补丁变化时自动重新链接合并；如果补丁来自旧版工具、缺少 link bundle，或多个模组抢占同一个 Hook 槽位，启动器会给出明确错误。发布固定整合包时，仍推荐用多个 `--mod` 或 `relink-h merge` 预合成一个 bundle。资源包目录（含 `horizon-mod.toml`）可以和补丁并存。
 
 > **合规边界：** 完整运行时包含 Horizon 基线 exe 与游戏资源，只能在 Horizon 许可允许的范围内私下分发或发布。公开 GitHub Release 前必须确认许可；不确定时，Release 只上传 Graft 自身代码、`.hpatch`、SHA-256 和构建说明，让玩家使用自己的 Horizon 文件生成运行时。
 

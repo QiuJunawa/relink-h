@@ -5,6 +5,7 @@
 //! No Horizon rebuild and no Rust toolchain are needed on the player's machine.
 
 use relink_h::apply::{apply_patch_file, verify_applied};
+use relink_h::merge::merge_link_patches;
 use relink_h::patch::Hpatch;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -410,18 +411,6 @@ fn resolve_all(opts: &Options) -> Result<Resolved, String> {
             "在 mods/ 中发现源码模组目录: {list}\n当前命令行启动器只加载预编译的 .hpatch；请先用 relink-h build 生成组合 .hpatch 放进 mods/。"
         ));
     }
-    if scan.patches.len() > 1 {
-        let list = scan
-            .patches
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join("\n  - ");
-        return Err(format!(
-            "发现多个 .hpatch，当前 apply 一次只能应用一个组合补丁:\n  - {list}\n请用 `relink-h build --mod A --mod B ... --out mods\\bundle.hpatch` 合成一个补丁。"
-        ));
-    }
-
     let mut patches = Vec::new();
     let mut patch_shas = Vec::new();
     for p in &scan.patches {
@@ -560,7 +549,31 @@ fn prepare_cache(r: &Resolved, opts: &Options) -> Result<(), String> {
         // No mods: launch the baseline directly, no cache copy needed.
         return Ok(());
     }
-    let patch = &r.patches[0].0;
+    let merged_patch = if r.patches.len() > 1 {
+        println!(
+            "[Graft] 发现 {} 个补丁，正在按依赖/加载顺序重新链接合并...",
+            r.patches.len()
+        );
+        let baseline_data = fs::read(&r.baseline_path)
+            .map_err(|e| format!("无法读取基线 {}: {e}", r.baseline_path.display()))?;
+        let input: Vec<Hpatch> = r.patches.iter().map(|(p, _)| p.clone()).collect();
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let packed = merge_link_patches(
+            &r.baseline_path,
+            &baseline_data,
+            &input,
+            "graft-launcher-merge",
+            now_unix,
+        )?;
+        Some(packed.patch)
+    } else {
+        None
+    };
+    let patch = merged_patch.as_ref().unwrap_or(&r.patches[0].0);
+
     println!("[Graft] 正在把模组合并进基线（首次/模组变化时才会执行）...");
     fs::create_dir_all(&r.cache_dir)
         .map_err(|e| format!("无法创建缓存目录 {}: {e}", r.cache_dir.display()))?;

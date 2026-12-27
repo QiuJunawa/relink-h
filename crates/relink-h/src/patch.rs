@@ -22,6 +22,7 @@
 //! Applying a patch to a different image layout is refused (the baseline SHA-256 must match).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const HPATCH_FORMAT: u32 = 1;
 pub const HPATCH_EXTENSION: &str = "hpatch";
@@ -40,6 +41,33 @@ pub struct Hpatch {
     pub directories: Vec<DirEntry>,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Relocatable object/link metadata. Present in patches built by relink-h versions
+    /// that allow the launcher to merge several `.hpatch` files at load time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_bundle: Option<LinkBundle>,
+}
+
+/// Object-level information needed to lay several independently built patches out again
+/// as one PE section. The finalized [`NewSection`] bytes alone cannot be shifted because
+/// ADDR32NB/RVA fixups and COFF relocations have already been consumed.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LinkBundle {
+    /// Baseline symbols actually referenced while linking this patch: name -> RVA.
+    #[serde(default)]
+    pub baseline_symbols: BTreeMap<String, u64>,
+    /// One entry per [`ModInfo`], in the same order.
+    #[serde(default)]
+    pub objects: Vec<LinkObject>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkObject {
+    pub mod_id: String,
+    pub version: String,
+    /// Complete `relink.mod.toml`, so merge can reconstruct hooks/exports/requirements.
+    pub manifest_toml: String,
+    /// Raw compiled COFF object, hex encoded.
+    pub object_hex: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,6 +318,7 @@ mod tests {
                 size: 4,
             }],
             notes: vec![],
+            link_bundle: None,
         }
     }
 
