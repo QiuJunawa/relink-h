@@ -114,6 +114,8 @@ impl RegistryStore {
 struct AttachmentSlot {
     target: AttachmentRef,
     value: i64,
+    blob_len: u32,
+    blob: [u8; ATTACHMENT_BLOB_MAX],
 }
 
 const EMPTY_ATTACHMENT: AttachmentSlot = AttachmentSlot {
@@ -126,6 +128,8 @@ const EMPTY_ATTACHMENT: AttachmentSlot = AttachmentSlot {
         attachment: Ident::empty(),
     },
     value: 0,
+    blob_len: 0,
+    blob: [0u8; ATTACHMENT_BLOB_MAX],
 };
 
 struct AttachmentStore {
@@ -183,10 +187,11 @@ impl AttachmentStore {
         if n >= MAX_ATTACHMENTS {
             return GraftStatus::InternalError;
         }
+        let mut slot = EMPTY_ATTACHMENT;
+        slot.target = target;
+        slot.value = value;
         let base = self.slots.get() as *mut AttachmentSlot;
-        unsafe {
-            base.add(n).write(AttachmentSlot { target, value })
-        };
+        unsafe { base.add(n).write(slot) };
         self.len.store((n + 1) as u32, Ordering::Relaxed);
         GraftStatus::Ok
     }
@@ -199,6 +204,54 @@ impl AttachmentStore {
         let base = self.slots.get() as *const AttachmentSlot;
         Some(unsafe { (*base.add(idx as usize)).value })
     }
+
+    fn set_blob(&self, target: AttachmentRef, data: &[u8]) -> GraftStatus {
+        if data.len() > ATTACHMENT_BLOB_MAX {
+            return GraftStatus::BufferTooSmall;
+        }
+        let idx = self.find_index(&target);
+        if idx >= 0 {
+            let base = self.slots.get() as *mut AttachmentSlot;
+            let slot = unsafe { &mut *base.add(idx as usize) };
+            slot.blob_len = data.len() as u32;
+            slot.blob = [0u8; ATTACHMENT_BLOB_MAX];
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    slot.blob.as_mut_ptr(),
+                    data.len(),
+                );
+            }
+            return GraftStatus::Ok;
+        }
+        let n = self.len() as usize;
+        if n >= MAX_ATTACHMENTS {
+            return GraftStatus::InternalError;
+        }
+        let mut slot = EMPTY_ATTACHMENT;
+        slot.target = target;
+        slot.blob_len = data.len() as u32;
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), slot.blob.as_mut_ptr(), data.len());
+        }
+        let base = self.slots.get() as *mut AttachmentSlot;
+        unsafe { base.add(n).write(slot) };
+        self.len.store((n + 1) as u32, Ordering::Relaxed);
+        GraftStatus::Ok
+    }
+
+    fn get_blob(&self, target: &AttachmentRef) -> Option<(u32, [u8; ATTACHMENT_BLOB_MAX])> {
+        let idx = self.find_index(target);
+        if idx < 0 {
+            return None;
+        }
+        let base = self.slots.get() as *const AttachmentSlot;
+        let slot = unsafe { &*base.add(idx as usize) };
+        if slot.blob_len == 0 {
+            return None;
+        }
+        Some((slot.blob_len, slot.blob))
+    }
 }
 
 static REGISTRY: RegistryStore = RegistryStore::new();
@@ -206,6 +259,7 @@ static ATTACHMENTS: AttachmentStore = AttachmentStore::new();
 
 const MAX_ENTITIES: u32 = 64;
 const MAX_BLOCKS: usize = 128;
+const MAX_ENTITY_TAGS: usize = 8;
 const FIRST_MOCK_ENTITY_ID: u64 = 1000;
 
 #[derive(Clone, Copy)]
@@ -225,6 +279,9 @@ struct MockEntity {
     flags: u32,
     name: [u8; SHORT_NAME_MAX],
     name_len: u32,
+    tag_count: u32,
+    tag_lens: [u32; MAX_ENTITY_TAGS],
+    tags: [[u8; ENTITY_TAG_MAX]; MAX_ENTITY_TAGS],
 }
 
 const EMPTY_ENTITY: MockEntity = MockEntity {
@@ -243,6 +300,9 @@ const EMPTY_ENTITY: MockEntity = MockEntity {
     flags: 0,
     name: [0u8; SHORT_NAME_MAX],
     name_len: 0,
+    tag_count: 0,
+    tag_lens: [0u32; MAX_ENTITY_TAGS],
+    tags: [[0u8; ENTITY_TAG_MAX]; MAX_ENTITY_TAGS],
 };
 
 struct EntityStore {
@@ -333,6 +393,131 @@ impl EntityStore {
         let e = unsafe { &mut *base.add(idx as usize) };
         f(e);
         true
+    }
+
+    fn tag_index(e: &MockEntity, tag: &[u8]) -> Option<usize> {
+        let n = e.tag_count as usize;
+        let lens = e.tag_lens.as_ptr();
+        let tags = e.tags.as_ptr();
+        let mut i = 0usize;
+        while i < n {
+            // Safety: tag_count and tag_lens are only mutated through this store.
+            let len = unsafe { lens.add(i).read() } as usize;
+            let stored = unsafe {
+                core::slice::from_raw_parts(tags.add(i) as *const u8, len)
+            };
+            if len == tag.len() && stored == tag {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn add_tag(&self, handle: &EntityRef, tag: &[u8]) -> GraftStatus {
+        let idx = self.find_index(handle);
+        if idx < 0 {
+            return GraftStatus::NotFound;
+        }
+        let base = self.slots.get() as *mut MockEntity;
+        let e = unsafe { &mut *base.add(idx as usize) };
+        if Self::tag_index(e, tag).is_some() {
+            return GraftStatus::Ok;
+        }
+        let count = e.tag_count as usize;
+        if count >= MAX_ENTITY_TAGS || tag.len() > ENTITY_TAG_MAX {
+            return GraftStatus::InternalError;
+        }
+        unsafe {
+            e.tag_lens.as_mut_ptr().add(count).write(tag.len() as u32);
+            let dst = e.tags.as_mut_ptr().add(count) as *mut u8;
+            core::ptr::write_bytes(dst, 0, ENTITY_TAG_MAX);
+            core::ptr::copy_nonoverlapping(tag.as_ptr(), dst, tag.len());
+        }
+        e.tag_count = (count + 1) as u32;
+        GraftStatus::Ok
+    }
+
+    fn remove_tag(&self, handle: &EntityRef, tag: &[u8]) -> GraftStatus {
+        let idx = self.find_index(handle);
+        if idx < 0 {
+            return GraftStatus::NotFound;
+        }
+        let base = self.slots.get() as *mut MockEntity;
+        let e = unsafe { &mut *base.add(idx as usize) };
+        let Some(slot) = Self::tag_index(e, tag) else {
+            return GraftStatus::Ok;
+        };
+        let last = e.tag_count as usize - 1;
+        unsafe {
+            let lens = e.tag_lens.as_mut_ptr();
+            let tags = e.tags.as_mut_ptr();
+            if slot != last {
+                lens.add(slot).write(lens.add(last).read());
+                core::ptr::copy_nonoverlapping(tags.add(last), tags.add(slot), 1);
+            }
+            lens.add(last).write(0);
+            core::ptr::write_bytes(tags.add(last), 0, 1);
+        }
+        e.tag_count = last as u32;
+        GraftStatus::Ok
+    }
+
+    fn has_tag(&self, handle: &EntityRef, tag: &[u8]) -> Option<bool> {
+        let e = self.get(handle)?;
+        Some(Self::tag_index(&e, tag).is_some())
+    }
+
+    fn query(
+        &self,
+        entity_type: Option<&Ident>,
+        bounds: Option<(f64, f64, f64, f64, f64, f64)>,
+        tag: Option<&[u8]>,
+    ) -> (u32, bool, [EntityRef; ENTITY_QUERY_LIMIT]) {
+        let mut out = [EntityRef::empty(); ENTITY_QUERY_LIMIT];
+        let mut count = 0u32;
+        let mut truncated = false;
+        let base = self.slots.get() as *const MockEntity;
+        let len = self.len();
+        let mut i = 0u32;
+        while i < len {
+            let e = unsafe { &*base.add(i as usize) };
+            if (e.flags & EntityStateFlags::ALIVE) == 0
+                || (e.flags & EntityStateFlags::REMOVED) != 0
+            {
+                i += 1;
+                continue;
+            }
+            if let Some(wanted) = entity_type {
+                if &e.entity_type != wanted {
+                    i += 1;
+                    continue;
+                }
+            }
+            if let Some((min_x, min_y, min_z, max_x, max_y, max_z)) = bounds {
+                if e.x < min_x || e.x > max_x
+                    || e.y < min_y || e.y > max_y
+                    || e.z < min_z || e.z > max_z
+                {
+                    i += 1;
+                    continue;
+                }
+            }
+            if let Some(wanted_tag) = tag {
+                if Self::tag_index(e, wanted_tag).is_none() {
+                    i += 1;
+                    continue;
+                }
+            }
+            if count < ENTITY_QUERY_LIMIT as u32 {
+                unsafe { out.as_mut_ptr().add(count as usize).write(e.handle) };
+                count += 1;
+            } else {
+                truncated = true;
+            }
+            i += 1;
+        }
+        (count, truncated, out)
     }
 }
 
@@ -1292,6 +1477,155 @@ pub extern "C" fn graft_host_call(call: *const HostCall) -> GraftStatus {
             };
             unsafe { (call.response as *mut WorldBorderInfo).write(out) };
             GraftStatus::Ok
+        }
+        x if x == HostOp::EntityTagAdd as u32
+            || x == HostOp::EntityTagRemove as u32
+            || x == HostOp::EntityTagContains as u32 =>
+        {
+            if call.request.is_null()
+                || call.request_len < core::mem::size_of::<EntityTagRequest>() as u32
+            {
+                return GraftStatus::InvalidArgument;
+            }
+            let req = unsafe { &*(call.request as *const EntityTagRequest) };
+            let len = req.len as usize;
+            if len == 0 || len > ENTITY_TAG_MAX {
+                return GraftStatus::InvalidArgument;
+            }
+            let tag = unsafe { core::slice::from_raw_parts(req.tag.as_ptr(), len) };
+            if x == HostOp::EntityTagContains as u32 {
+                if call.response.is_null()
+                    || call.response_len < core::mem::size_of::<ValueResult>() as u32
+                {
+                    return GraftStatus::InvalidArgument;
+                }
+                let Some(present) = ENTITIES.has_tag(&req.entity, tag) else {
+                    return GraftStatus::NotFound;
+                };
+                let out = ValueResult {
+                    present: if present { 1 } else { 0 },
+                    reserved: 0,
+                    value: if present { 1 } else { 0 },
+                };
+                unsafe { (call.response as *mut ValueResult).write(out) };
+                GraftStatus::Ok
+            } else if x == HostOp::EntityTagAdd as u32 {
+                ENTITIES.add_tag(&req.entity, tag)
+            } else {
+                ENTITIES.remove_tag(&req.entity, tag)
+            }
+        }
+        x if x == HostOp::EntityQuery as u32 => {
+            if call.request.is_null()
+                || call.request_len < core::mem::size_of::<EntityQueryRequest>() as u32
+                || call.response.is_null()
+                || call.response_len < core::mem::size_of::<EntityQueryResult>() as u32
+            {
+                return GraftStatus::InvalidArgument;
+            }
+            let req = unsafe { &*(call.request as *const EntityQueryRequest) };
+            if req.world.id == 0 || req.flags & !0b111 != 0 {
+                return GraftStatus::InvalidArgument;
+            }
+            let entity_type = if req.flags & entity_query_filter::ENTITY_TYPE != 0 {
+                if !valid_ident(&req.entity_type) {
+                    return GraftStatus::InvalidArgument;
+                }
+                Some(&req.entity_type)
+            } else {
+                None
+            };
+            let bounds = if req.flags & entity_query_filter::BOUNDS != 0 {
+                let values = [
+                    req.min_x, req.min_y, req.min_z, req.max_x, req.max_y, req.max_z,
+                ];
+                let mut valid = true;
+                let mut i = 0;
+                while i < values.len() {
+                    if !values[i].is_finite() {
+                        valid = false;
+                    }
+                    i += 1;
+                }
+                if req.min_x > req.max_x || req.min_y > req.max_y || req.min_z > req.max_z {
+                    valid = false;
+                }
+                if !valid {
+                    return GraftStatus::InvalidArgument;
+                }
+                Some((
+                    req.min_x, req.min_y, req.min_z, req.max_x, req.max_y, req.max_z,
+                ))
+            } else {
+                None
+            };
+            let tag = if req.flags & entity_query_filter::COMMAND_TAG != 0 {
+                let len = req.tag_len as usize;
+                if len == 0 || len > ENTITY_TAG_MAX {
+                    return GraftStatus::InvalidArgument;
+                }
+                Some(unsafe { core::slice::from_raw_parts(req.tag.as_ptr(), len) })
+            } else {
+                None
+            };
+            let (count, truncated, entities) = ENTITIES.query(entity_type, bounds, tag);
+            let out = EntityQueryResult {
+                count,
+                truncated: if truncated { 1 } else { 0 },
+                entities,
+            };
+            unsafe { (call.response as *mut EntityQueryResult).write(out) };
+            GraftStatus::Ok
+        }
+        x if x == HostOp::AttachmentBlobGet as u32 => {
+            if call.request.is_null()
+                || call.request_len < core::mem::size_of::<AttachmentRef>() as u32
+                || call.response.is_null()
+                || call.response_len < core::mem::size_of::<AttachmentBlobInfo>() as u32
+            {
+                return GraftStatus::InvalidArgument;
+            }
+            let target = unsafe { &*(call.request as *const AttachmentRef) };
+            if !valid_ident(&target.attachment) {
+                return GraftStatus::InvalidArgument;
+            }
+            let out = match ATTACHMENTS.get_blob(target) {
+                Some((len, data)) => AttachmentBlobInfo {
+                    found: 1,
+                    len,
+                    flags: 0,
+                    data,
+                },
+                None => AttachmentBlobInfo {
+                    found: 0,
+                    len: 0,
+                    flags: 0,
+                    data: [0u8; ATTACHMENT_BLOB_MAX],
+                },
+            };
+            unsafe { (call.response as *mut AttachmentBlobInfo).write(out) };
+            GraftStatus::Ok
+        }
+        x if x == HostOp::AttachmentBlobSet as u32 => {
+            if call.request.is_null()
+                || call.request_len < core::mem::size_of::<AttachmentBlobRequest>() as u32
+            {
+                return GraftStatus::InvalidArgument;
+            }
+            let req = unsafe { &*(call.request as *const AttachmentBlobRequest) };
+            if !valid_ident(&req.target.attachment) || req.len as usize > ATTACHMENT_BLOB_MAX {
+                return GraftStatus::InvalidArgument;
+            }
+            let idx = REGISTRY.find_index(
+                RegistryKind::Attachment as u32,
+                &req.target.attachment,
+            );
+            if idx < 0 {
+                return GraftStatus::NotFound;
+            }
+            let data_len = req.len as usize;
+            let data = unsafe { core::slice::from_raw_parts(req.data.as_ptr(), data_len) };
+            ATTACHMENTS.set_blob(req.target, data)
         }
         x if x == HostOp::NetworkSendClient as u32 || x == HostOp::NetworkSendServer as u32 => {
             if call.request.is_null()

@@ -82,6 +82,10 @@
 | 权限/附件 | `PermissionCheck`(109)、`AttachmentGet`(110)、`AttachmentSet`(111) | `PermissionCheckRequest` / `AttachmentRef` → `ValueResult` / `AttachmentValue`；`AttachmentSetRequest` → 无 |
 | 世界/UI | `ParticleSpawn`(112)、`ScreenOpen`(113)、`MenuOpen`(114)、`AdvancementAward`(115) | 对应 Request 结构 → 无；目标须已注册 |
 | 资源/协议 | `ResourceReload`(116)、`ModProtocolQuery`(117)、`RegistryQuery`(118)、`LookupGet`(119)、`CommandDispatch`(120) | 对应 Request → `VersionResult`/`RegistryQueryResult`/`LookupResult` 或无 |
+| 模拟实体 | `EntitySpawn`(121)、`EntityMotionGet`(122)、`EntitySetVelocity`(123)、`EntityAddVelocity`(124)、`EntitySetRotation`(125)、`EntityRemove`(126) | `EntitySpawnRequest` → `EntityRef`；`EntityHandleRequest` → `EntityMotionInfo`；速度/旋转请求 → 无 |
+| 世界边界 | `WorldBorderGet`(127) | `WorldQueryRequest` → `WorldBorderInfo`；Horizon 边界数组为 `[minX,minZ,maxX,maxZ]` |
+| 实体标签/查询 | `EntityTagAdd`(128)、`EntityTagRemove`(129)、`EntityTagContains`(130)、`EntityQuery`(131) | `EntityTagRequest` → 无或 `ValueResult`；`EntityQueryRequest` → `EntityQueryResult`（最多 32 个句柄，`truncated` 表示截断） |
+| 二进制附件 | `AttachmentBlobGet`(132)、`AttachmentBlobSet`(133) | `AttachmentRef` → `AttachmentBlobInfo`；`AttachmentBlobRequest`（最多 512 字节）→ 无；附件 id 必须先通过 `RegisterEntry(Attachment)` 注册 |
 | 注册 | `RegisterEntry`(200) | `RegistryEntry` → 无；重复返回 `AlreadyExists`，容量耗尽返回 `InternalError` |
 
 `RegistryEntry` 约定：

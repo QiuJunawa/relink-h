@@ -354,9 +354,9 @@ JSON，自包含：
 
 - Fabric API `0.170.0` / Minecraft `26.3`，26.3 分支 commit `d70742fc2078992e3848a3a4263267896c09a4a0`。
 - `docs/fabric-api-inventory.yaml`：49 个模块（含 deprecated `fabric-resource-loader-v0`）、431 个 API Java 文件、620 个公开 API 类型。
-- ABI v2 追加模拟类 `HostOp`：`EntitySpawn=121`、`EntityMotionGet=122`、`EntitySetVelocity=123`、`EntityAddVelocity=124`、`EntitySetRotation=125`、`EntityRemove=126`、`WorldBorderGet=127`；旧编号不变。
-- `docs/graft-fabric-api-map.yaml`：130 条映射（49 个模块全部有映射；adapted=95 / direct=5 / partial=24 / manual=6），并补充 AI 鱼等模拟模组所需的实体生成/运动/状态、世界边界、方块状态查询条目。
-- ABI v2：保留旧 25 个 `graft_*` 符号，新增唯一通用分发器 `graft_host_call`；22 个 `HostOp` 运行/注册操作、60 种 `RegistryKind`、60 种事件类型。
+- ABI v2 追加模拟类 `HostOp`：`EntitySpawn=121` 至 `WorldBorderGet=127`，以及实体标签/查询 `128–131`、二进制附件 `132–133`；旧编号不变。
+- `docs/graft-fabric-api-map.yaml`：134 条映射（49 个模块全部有映射；adapted=96 / direct=5 / partial=27 / manual=6），并通过 `runtime_overrides` 区分 `facade`、`mock`、`bridged`、`method_level`；缺口清单见 `docs/graft-api-gap.md`。
+- ABI v2：保留旧 25 个 `graft_*` 符号，新增唯一通用分发器 `graft_host_call`；34 个连续运行期 `HostOp`（100–133）加 `RegisterEntry=200`、60 种 `RegistryKind`、60 种事件类型。
 
 **目录与文件**
 
@@ -365,8 +365,9 @@ JSON，自包含：
   - `fabric_core.rs`：`api_base`、`lifecycle`、`entity_events`、`interaction`、`message`、`command`、`networking`（含 `PayloadTypeRegistry` 与 global receiver）、`game_rule`、`permission`、`data_attachment`、`mod_protocol`、`registry_sync`、`resource_loader`、`resource_condition`、`crash_report`、`debug_api`、`serialization`、`menu`。
   - `fabric_content.rs`：`block`、`block_getter`、`biome`、`dimensions`、`object_builder`、`content_registries`、`tag`、`convention_tags`、`creative_tab`、`item`、`lookup`、`loot`、`recipe`、`particles`、`advancement`、`data_generation`、`gametest`、`client_gametest`、`transfer`。
   - `fabric_client.rs`：`key_mapping`、`screen`、`rendering`（HUD/实体/方块实体/颜色/世界/精灵）、`renderer`、`rendering_fluids`、`model_loading`、`sound`、`shader`。
-  - 旧 Phase A 模块（`player`/`entity`/`world`/`event`/`input`/`chat`/`debug`/`settings`/`registry`/`gui`/`render`/`audio`）保持兼容；其中 `entity`/`world` 新增 camelCase 模拟接口：`WorldExt::spawnEntity/getWorldBorder/getBlockState`、`EntityExt::motion/getPosition/getDeltaMovement/setDeltaMovement/addDeltaMovement/getRotation/setRotation/teleportTo/moveTo/discard/isAlive/isOnGround/isInWater/getType/getHalfWidth/getHealth/damage`，配套 `world::WorldBorder::{getBounds,contains,distanceTo,clamp}` 与 `BlockStateExt`。
-- `crates/graft-mock-host`：no_std mock 宿主，实现旧 25 个 `graft_*` + `graft_host_call`（固定容量注册表/附件表/规则/权限/网络 mock），供单测与合成基线链接。
+  - 旧 Phase A 模块（`player`/`entity`/`world`/`event`/`input`/`chat`/`debug`/`settings`/`registry`/`gui`/`render`/`audio`）保持兼容；其中 `entity`/`world` 新增 camelCase 模拟接口：`WorldExt::spawnEntity/getWorldBorder/getBlockState/queryEntities`、`EntityExt::motion/getPosition/getDeltaMovement/setDeltaMovement/addDeltaMovement/getRotation/setRotation/teleportTo/moveTo/discard/isAlive/isOnGround/isInWater/getType/getHalfWidth/getHealth/damage/addTag/removeTag/hasTag`，配套 `world::WorldBorder::{getBounds,contains,distanceTo,clamp}`、`world::EntityQuery` 与 `BlockStateExt`。
+  - `data_attachment` 除 `i64` 标量外提供最多 512 字节的 `getBlob/setBlob` 及实体/世界便捷方法，用于基因数组和压缩探索地图；尚不是完整 Codec/NBT/SavedData。
+- `crates/graft-mock-host`：no_std mock 宿主，实现旧 25 个 `graft_*` + `graft_host_call`（固定容量注册表/标量与 blob 附件/实体标签与空间查询/规则/权限/网络 mock），供单测与合成基线链接。
 - `templates/graft-demo`：同时调用旧 API 与 ABI v2 `graft_host_call`（网络通道、游戏规则、数据附件、标签）。
 - `templates/synthetic-graft-baseline`：带两个槽位与 mock 主机的合成 PE32+ 基线，仅用于自测。
 - `scripts/fabric_inventory.py`：从 Fabric 源码生成模块/API 类型清单。
@@ -386,8 +387,8 @@ relink-h build --baseline <baseline.exe> --map <baseline.map> \
 
 **云主机已验证（`./scripts/graft-selftest.sh`）**
 
-- `cargo test --workspace`：既有 25 项 + `graft-api` 13 项单测全部通过（覆盖 49 模块存在性、网络、命令、标签、游戏规则、权限、附件、菜单、进度、配方、粒子、渲染/模型注册、Transfer、序列化等）。
-- `check_graft_map.py` 报告 120 条目、49 个模块全部映射（adapted 85 / direct 5 / partial 24 / manual 6），`fabric_api=0.170.0`，`abi=2`。
+- `cargo test --workspace`：44 项测试全部通过，其中 `graft-api` 15 项（覆盖 49 模块存在性、网络、命令、标签、游戏规则、权限、标量/blob 附件、实体查询、菜单、进度、配方、粒子、渲染/模型注册、Transfer、序列化等）。
+- `check_graft_map.py` 报告 134 条目、49 个模块全部映射（adapted 96 / direct 5 / partial 27 / manual 6），`fabric_api=0.170.0`，`abi=2`。
 - `graft-abi`、`graft-api`、`graft-mock-host` 以 `no_std` 编成 `x86_64-pc-windows-msvc` rlib。
 - 合成 Graft 基线链接 mock host 的 26 个主机函数（含 `graft_host_call`）；`graft-demo` 通过 `--api-lib-dir` 编译成 COFF，打包 `.hpatch`、应用、`verify` 与独立 Python 校验通过。
 - `objdump` 确认 `.relink` 中模组代码调用 `graft_debug_overlay_line`、`graft_chat_send`、`graft_current_player`、`graft_key_register`、`graft_player_info`、`graft_host_call` 的基线地址。
@@ -396,5 +397,6 @@ relink-h build --baseline <baseline.exe> --map <baseline.map> \
 
 - Horizon 真实 bridge 尚未导出 `graft_*` 或 `graft_host_call`；当前只有 mock host，真实游戏内玩家/世界/方块/实体/网络/聊天/调试/按键/注册表能力需在 Windows 基线工程逐项接入并验证。
 - 49 个模块都有可编译 facade，但不等同于 Fabric 每个 Java 重载/内部字段 1:1 支持：自定义渲染管线、Mixin、Access Widener、数据生成执行器、GameTest 运行器仍是 `partial`/`manual`（`fabric-renderer-indigo`、`fabric-transitive-access-wideners-v1` 为 `manual`）。
+- `runtime_overrides: mock` 只代表云端 API 编组和 mock host 测试通过；`HostOp 121–133` 尚未接入 Windows 真实 Horizon `relink-bridge`，实机能力以 bridge 和基线验证为准。
 - 事件订阅仍为单回调 ABI 与 mock 单订阅者；Horizon 侧多订阅分发器/优先级执行仍需实现。
 - `translate_suggestions.exe`、JetBrains 插件与 Gradle 式工作流尚未实现；`docs/fabric-api-inventory.yaml` + 120 条映射已为其准备机器可读输入。

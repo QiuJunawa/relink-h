@@ -89,8 +89,12 @@ REQUIRED_IDS = {
     "entity.discard",
     "entity.state_query",
     "entity.damage",
+    "entity.tag",
+    "entity.query",
     "world.world_border",
     "world.block_state",
+    "data_attachment.scalar",
+    "data_attachment.blob",
 }
 
 REQUIRED_CATEGORIES = {
@@ -132,6 +136,13 @@ def main() -> int:
     levels = set((data.get("support_levels") or {}).keys())
     if not levels:
         errors.append("support_levels must not be empty")
+    runtime_levels = set((data.get("runtime_layers") or {}).keys())
+    if not runtime_levels:
+        errors.append("runtime_layers must not be empty")
+    runtime_overrides = data.get("runtime_overrides") or {}
+    if not isinstance(runtime_overrides, dict):
+        errors.append("runtime_overrides must be a mapping")
+        runtime_overrides = {}
     categories = set(data.get("categories") or [])
     missing_categories = REQUIRED_CATEGORIES - categories
     if missing_categories:
@@ -145,6 +156,7 @@ def main() -> int:
     seen: set[str] = set()
     mapped_modules: set[str] = set()
     counts: Counter[str] = Counter()
+    runtime_counts: Counter[str] = Counter(runtime_overrides.values())
     for i, entry in enumerate(entries):
         where = f"entries[{i}]"
         if not isinstance(entry, dict):
@@ -180,6 +192,12 @@ def main() -> int:
     if missing_required:
         errors.append(f"required capability ids missing: {sorted(missing_required)}")
 
+    for eid, layer in runtime_overrides.items():
+        if eid not in seen:
+            errors.append(f"runtime_overrides references unknown entry {eid!r}")
+        if layer not in runtime_levels:
+            errors.append(f"runtime_overrides[{eid}] has unknown layer {layer!r}")
+
     # Every Fabric API module in the pinned inventory must be represented by an entry.
     inv_path = Path(data.get("inventory") or (path.parent / "fabric-api-inventory.yaml"))
     if not inv_path.is_absolute():
@@ -207,6 +225,8 @@ def main() -> int:
     print(f"  entries: {len(entries)}  target: minecraft {target['minecraft']} / {target['mappings']} / fabric_api={target['fabric_api']} / abi={target['abi_version']}")
     print(f"  modules: {len(mapped_modules)} mapped")
     print("  support: " + ", ".join(f"{k}={counts[k]}" for k in sorted(counts)))
+    if runtime_counts:
+        print("  runtime overrides: " + ", ".join(f"{k}={runtime_counts[k]}" for k in sorted(runtime_counts)))
     return 0
 
 

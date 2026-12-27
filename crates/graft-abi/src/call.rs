@@ -10,6 +10,9 @@ use crate::{EntityRef, Ident, PlayerRef, WorldRef};
 pub const ENTRY_TEXT_MAX: usize = 64;
 pub const NETWORK_PAYLOAD_MAX: usize = 256;
 pub const COMMAND_ARG_MAX: usize = 4;
+pub const ENTITY_TAG_MAX: usize = 64;
+pub const ENTITY_QUERY_LIMIT: usize = 32;
+pub const ATTACHMENT_BLOB_MAX: usize = 512;
 
 /// Operation code dispatched through `graft_host_call`.
 #[repr(u32)]
@@ -45,6 +48,12 @@ pub enum HostOp {
     EntitySetRotation = 125,
     EntityRemove = 126,
     WorldBorderGet = 127,
+    EntityTagAdd = 128,
+    EntityTagRemove = 129,
+    EntityTagContains = 130,
+    EntityQuery = 131,
+    AttachmentBlobGet = 132,
+    AttachmentBlobSet = 133,
     // Unified declaration-time registration for all Fabric API modules.
     RegisterEntry = 200,
 }
@@ -141,6 +150,13 @@ pub mod tag_target {
     pub const DAMAGE_TYPE: u32 = 8;
     pub const STRUCTURE: u32 = 9;
     pub const POTION: u32 = 10;
+}
+
+/// Query filter bits for [`EntityQueryRequest`].
+pub mod entity_query_filter {
+    pub const ENTITY_TYPE: u32 = 1;
+    pub const BOUNDS: u32 = 2;
+    pub const COMMAND_TAG: u32 = 4;
 }
 
 /// Attachment target kinds.
@@ -361,6 +377,62 @@ pub struct WorldBorderInfo {
     pub warning_blocks: u32,
     pub warning_time: u32,
     pub reserved: u32,
+}
+
+/// `HostOp::EntityTagAdd` / `EntityTagRemove` / `EntityTagContains` request.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EntityTagRequest {
+    pub entity: EntityRef,
+    pub len: u32,
+    pub reserved: u32,
+    pub tag: [u8; ENTITY_TAG_MAX],
+}
+
+/// `HostOp::EntityQuery` request. Filters are selected with `entity_query_filter`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EntityQueryRequest {
+    pub world: WorldRef,
+    pub entity_type: Ident,
+    pub min_x: f64,
+    pub min_y: f64,
+    pub min_z: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+    pub max_z: f64,
+    pub flags: u32,
+    pub tag_len: u32,
+    pub tag: [u8; ENTITY_TAG_MAX],
+}
+
+/// `HostOp::EntityQuery` response.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EntityQueryResult {
+    pub count: u32,
+    pub truncated: u32,
+    pub entities: [EntityRef; ENTITY_QUERY_LIMIT],
+}
+
+/// `HostOp::AttachmentBlobSet` request.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AttachmentBlobRequest {
+    pub target: AttachmentRef,
+    pub len: u32,
+    pub flags: u32,
+    pub data: [u8; ATTACHMENT_BLOB_MAX],
+}
+
+/// `HostOp::AttachmentBlobGet` response.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AttachmentBlobInfo {
+    pub found: u32,
+    pub len: u32,
+    pub flags: u32,
+    pub data: [u8; ATTACHMENT_BLOB_MAX],
 }
 
 /// `HostOp::NetworkSendClient` / `NetworkSendServer` request.

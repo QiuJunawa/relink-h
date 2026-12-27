@@ -702,6 +702,7 @@ pub mod permission {
 
 /// `fabric-data-attachment-api-v1`: persistent/synced data attachments.
 pub mod data_attachment {
+    #![allow(non_snake_case)]
     use crate::*;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -809,6 +810,54 @@ pub mod data_attachment {
         host_call_void(HostOp::AttachmentSet, &req)
     }
 
+    /// Reads a small binary attachment into `out`. Returns the number of bytes written.
+    ///
+    /// This is the v0 persistence path for packed genes, bitmaps and compact records.
+    /// It is not yet a full Fabric Codec/NBT attachment implementation.
+    #[inline]
+    pub fn getBlob(target: AttachmentRef, out: &mut [u8]) -> Result<Option<usize>, GraftStatus> {
+        check_ident(&target.attachment)?;
+        let mut info = AttachmentBlobInfo {
+            found: 0,
+            len: 0,
+            flags: 0,
+            data: [0u8; ATTACHMENT_BLOB_MAX],
+        };
+        host_call(HostOp::AttachmentBlobGet, &target, &mut info)?;
+        if info.found == 0 {
+            return Ok(None);
+        }
+        let len = info.len as usize;
+        if len > ATTACHMENT_BLOB_MAX || len > out.len() {
+            return Err(GraftStatus::BufferTooSmall);
+        }
+        // Safety: len is bounded by both the host ABI array and caller buffer.
+        unsafe {
+            core::ptr::copy_nonoverlapping(info.data.as_ptr(), out.as_mut_ptr(), len);
+        }
+        Ok(Some(len))
+    }
+
+    /// Writes a binary attachment. Maximum payload is `ATTACHMENT_BLOB_MAX` bytes.
+    #[inline]
+    pub fn setBlob(target: AttachmentRef, data: &[u8]) -> Result<(), GraftStatus> {
+        check_ident(&target.attachment)?;
+        if data.len() > ATTACHMENT_BLOB_MAX {
+            return Err(GraftStatus::BufferTooSmall);
+        }
+        let mut req = AttachmentBlobRequest {
+            target,
+            len: data.len() as u32,
+            flags: 0,
+            data: [0u8; ATTACHMENT_BLOB_MAX],
+        };
+        // Safety: data.len() was checked against ATTACHMENT_BLOB_MAX.
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), req.data.as_mut_ptr(), data.len());
+        }
+        host_call_void(HostOp::AttachmentBlobSet, &req)
+    }
+
     #[inline]
     pub fn get_world(world: WorldRef, attachment: Ident) -> Result<Option<i64>, GraftStatus> {
         get(attachment_ref(
@@ -860,6 +909,74 @@ pub mod data_attachment {
         set(
             attachment_ref(attachment_target::GLOBAL, 0, 0, attachment),
             value,
+        )
+    }
+
+    #[inline]
+    pub fn getEntityBlob(
+        entity: EntityRef,
+        attachment: Ident,
+        out: &mut [u8],
+    ) -> Result<Option<usize>, GraftStatus> {
+        getBlob(
+            attachment_ref(
+                attachment_target::ENTITY,
+                entity.id,
+                entity.generation,
+                attachment,
+            ),
+            out,
+        )
+    }
+
+    #[inline]
+    pub fn setEntityBlob(
+        entity: EntityRef,
+        attachment: Ident,
+        data: &[u8],
+    ) -> Result<(), GraftStatus> {
+        setBlob(
+            attachment_ref(
+                attachment_target::ENTITY,
+                entity.id,
+                entity.generation,
+                attachment,
+            ),
+            data,
+        )
+    }
+
+    #[inline]
+    pub fn getWorldBlob(
+        world: WorldRef,
+        attachment: Ident,
+        out: &mut [u8],
+    ) -> Result<Option<usize>, GraftStatus> {
+        getBlob(
+            attachment_ref(
+                attachment_target::WORLD,
+                world.id,
+                world.generation,
+                attachment,
+            ),
+            out,
+        )
+    }
+
+    #[inline]
+    pub fn setWorldBlob(
+        world: WorldRef,
+        attachment: Ident,
+        data: &[u8],
+    ) -> Result<(), GraftStatus> {
+        setBlob(
+            attachment_ref(
+                attachment_target::WORLD,
+                world.id,
+                world.generation,
+                attachment,
+            ),
+            data,
         )
     }
 }

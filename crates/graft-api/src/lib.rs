@@ -27,20 +27,22 @@
 extern crate std;
 
 pub use graft_abi::{
-    attachment_target, lookup_kind, tag_target, AdvancementAwardRequest, AttachmentRef,
-    AttachmentSetRequest, AttachmentValue, BiomeDescriptor, BlockDescriptor, BlockFlags,
-    BlockPosRequest, BlockProperties, BlockSetRequest, BlockStateFlags, BlockStateInfo,
-    CommandDispatchRequest, DimensionDescriptor, EntityDamageRequest, EntityHandleRequest,
-    EntityInfo, EntityMotionInfo, EntityRef, EntityRotationRequest, EntitySpawnRequest,
-    EntityStateFlags, EntityTeleportRequest, EntityTypeDescriptor, EntityVelocityRequest,
-    EventCallback, EventKind, EventPayload, GraftStatus, GuiScreenDescriptor, HostCall, HostOp,
-    Ident, ItemDescriptor, KeyBindingDesc, KeyBindingId, LookupRequest, LookupResult,
-    MenuOpenRequest, ModProtocolQueryRequest, NetworkSendRequest, ParticleSpawnRequest,
-    PermissionCheckRequest, PlayerInfo, PlayerRef, RegistryEntry, RegistryKind,
-    RegistryQueryRequest, RegistryQueryResult, ResourceReloadRequest, RuleGetRequest,
-    RuleSetRequest, ScreenOpenRequest, ShaderDescriptor, SoundDescriptor, SubscriptionId,
-    TagQueryRequest, ValueResult, VersionResult, VillagerProfessionDescriptor, WorldBorderInfo,
-    WorldInfo, WorldQueryRequest, WorldRef, COMMAND_ARG_MAX, ENTRY_TEXT_MAX, EVENT_TEXT_MAX,
+    attachment_target, entity_query_filter, lookup_kind, tag_target, AdvancementAwardRequest,
+    AttachmentBlobInfo, AttachmentBlobRequest, AttachmentRef, AttachmentSetRequest,
+    AttachmentValue, BiomeDescriptor, BlockDescriptor, BlockFlags, BlockPosRequest,
+    BlockProperties, BlockSetRequest, BlockStateFlags, BlockStateInfo, CommandDispatchRequest,
+    DimensionDescriptor, EntityDamageRequest, EntityHandleRequest, EntityInfo, EntityMotionInfo,
+    EntityQueryRequest, EntityQueryResult, EntityRef, EntityRotationRequest, EntitySpawnRequest,
+    EntityStateFlags, EntityTagRequest, EntityTeleportRequest, EntityTypeDescriptor,
+    EntityVelocityRequest, EventCallback, EventKind, EventPayload, GraftStatus,
+    GuiScreenDescriptor, HostCall, HostOp, Ident, ItemDescriptor, KeyBindingDesc, KeyBindingId,
+    LookupRequest, LookupResult, MenuOpenRequest, ModProtocolQueryRequest, NetworkSendRequest,
+    ParticleSpawnRequest, PermissionCheckRequest, PlayerInfo, PlayerRef, RegistryEntry,
+    RegistryKind, RegistryQueryRequest, RegistryQueryResult, ResourceReloadRequest,
+    RuleGetRequest, RuleSetRequest, ScreenOpenRequest, ShaderDescriptor, SoundDescriptor,
+    SubscriptionId, TagQueryRequest, ValueResult, VersionResult, VillagerProfessionDescriptor,
+    WorldBorderInfo, WorldInfo, WorldQueryRequest, WorldRef, ATTACHMENT_BLOB_MAX,
+    COMMAND_ARG_MAX, ENTRY_TEXT_MAX, ENTITY_QUERY_LIMIT, ENTITY_TAG_MAX, EVENT_TEXT_MAX,
     GRAFT_ABI_VERSION, IDENT_NAMESPACE_MAX, IDENT_PATH_MAX, NETWORK_PAYLOAD_MAX, SHORT_NAME_MAX,
 };
 
@@ -237,6 +239,15 @@ pub mod entity {
 
         /// Deals damage through the standard damage pipeline.
         fn damage(self, amount: f32, source: Ident) -> Result<(), GraftStatus>;
+
+        /// Adds a vanilla command tag such as `graft:fish:42`.
+        fn addTag(self, tag: &str) -> Result<(), GraftStatus>;
+
+        /// Removes a command tag. Missing tags are treated as success.
+        fn removeTag(self, tag: &str) -> Result<(), GraftStatus>;
+
+        /// Returns whether the entity has the exact command tag.
+        fn hasTag(self, tag: &str) -> Result<bool, GraftStatus>;
     }
 
     impl EntityExt for EntityRef {
@@ -412,6 +423,50 @@ pub mod entity {
         fn damage(self, amount: f32, source: Ident) -> Result<(), GraftStatus> {
             crate::entity_events::damage(self, amount, source)
         }
+
+        #[inline]
+        fn addTag(self, tag: &str) -> Result<(), GraftStatus> {
+            tag_call(HostOp::EntityTagAdd, self, tag)
+        }
+
+        #[inline]
+        fn removeTag(self, tag: &str) -> Result<(), GraftStatus> {
+            tag_call(HostOp::EntityTagRemove, self, tag)
+        }
+
+        #[inline]
+        fn hasTag(self, tag: &str) -> Result<bool, GraftStatus> {
+            let req = tag_request(self, tag)?;
+            let mut out = ValueResult {
+                present: 0,
+                reserved: 0,
+                value: 0,
+            };
+            host_call(HostOp::EntityTagContains, &req, &mut out)?;
+            Ok(out.value != 0)
+        }
+    }
+
+    #[inline]
+    fn tag_request(entity: EntityRef, tag: &str) -> Result<EntityTagRequest, GraftStatus> {
+        let bytes = tag.as_bytes();
+        if bytes.is_empty() || bytes.len() > ENTITY_TAG_MAX {
+            return Err(GraftStatus::InvalidArgument);
+        }
+        let mut req = EntityTagRequest {
+            entity,
+            len: bytes.len() as u32,
+            reserved: 0,
+            tag: [0u8; ENTITY_TAG_MAX],
+        };
+        crate::copy_str(&mut req.tag, tag);
+        Ok(req)
+    }
+
+    #[inline]
+    fn tag_call(op: HostOp, entity: EntityRef, tag: &str) -> Result<(), GraftStatus> {
+        let req = tag_request(entity, tag)?;
+        host_call_void(op, &req)
     }
 
     /// Spawns a vanilla or registered entity type at a position.
@@ -528,6 +583,112 @@ pub mod world {
         }
     }
 
+    /// Entity query filter builder. Collect results into a caller-owned slice; no allocation.
+    #[derive(Clone, Copy)]
+    #[allow(non_snake_case)]
+    pub struct EntityQuery<'a> {
+        world: WorldRef,
+        entityType: Option<Ident>,
+        min: [f64; 3],
+        max: [f64; 3],
+        flags: u32,
+        tag: Option<&'a str>,
+    }
+
+    /// Number of handles copied and whether the host result was truncated.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct EntityQueryPage {
+        pub count: usize,
+        pub truncated: bool,
+    }
+
+    impl<'a> EntityQuery<'a> {
+        #[inline]
+        pub fn ofType(mut self, entityType: Ident) -> Self {
+            self.entityType = Some(entityType);
+            self.flags |= entity_query_filter::ENTITY_TYPE;
+            self
+        }
+
+        /// Axis-aligned bounding box in world coordinates.
+        #[inline]
+        pub fn within(mut self, min: [f64; 3], max: [f64; 3]) -> Self {
+            self.min = min;
+            self.max = max;
+            self.flags |= entity_query_filter::BOUNDS;
+            self
+        }
+
+        /// Exact vanilla command-tag filter.
+        #[inline]
+        pub fn withTag(mut self, tag: &'a str) -> Self {
+            self.tag = Some(tag);
+            self.flags |= entity_query_filter::COMMAND_TAG;
+            self
+        }
+
+        /// Executes the query and copies handles into `out`.
+        #[inline]
+        pub fn collect(self, out: &mut [EntityRef]) -> Result<EntityQueryPage, GraftStatus> {
+            if let Some(id) = self.entityType {
+                check_ident(&id)?;
+            }
+            if (self.flags & entity_query_filter::BOUNDS) != 0 {
+                for i in 0..3 {
+                    if !self.min[i].is_finite()
+                        || !self.max[i].is_finite()
+                        || self.min[i] > self.max[i]
+                    {
+                        return Err(GraftStatus::InvalidArgument);
+                    }
+                }
+            }
+            let mut req = EntityQueryRequest {
+                world: self.world,
+                entity_type: self.entityType.unwrap_or_else(Ident::empty),
+                min_x: self.min[0],
+                min_y: self.min[1],
+                min_z: self.min[2],
+                max_x: self.max[0],
+                max_y: self.max[1],
+                max_z: self.max[2],
+                flags: self.flags,
+                tag_len: 0,
+                tag: [0u8; ENTITY_TAG_MAX],
+            };
+            if let Some(tag) = self.tag {
+                let bytes = tag.as_bytes();
+                if bytes.is_empty() || bytes.len() > ENTITY_TAG_MAX {
+                    return Err(GraftStatus::InvalidArgument);
+                }
+                req.tag_len = bytes.len() as u32;
+                crate::copy_str(&mut req.tag, tag);
+            }
+            let mut result = EntityQueryResult {
+                count: 0,
+                truncated: 0,
+                entities: [EntityRef::empty(); ENTITY_QUERY_LIMIT],
+            };
+            host_call(HostOp::EntityQuery, &req, &mut result)?;
+            let count = core::cmp::min(result.count as usize, ENTITY_QUERY_LIMIT);
+            if count > out.len() {
+                return Err(GraftStatus::BufferTooSmall);
+            }
+            // Safety: count <= ENTITY_QUERY_LIMIT and is checked against out.len().
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    result.entities.as_ptr(),
+                    out.as_mut_ptr(),
+                    count,
+                );
+            }
+            Ok(EntityQueryPage {
+                count,
+                truncated: result.truncated != 0,
+            })
+        }
+    }
+
     /// Extension methods for the ABI `WorldRef` handle.
     pub trait WorldExt {
         fn info(self) -> Result<WorldInfo, GraftStatus>;
@@ -546,6 +707,9 @@ pub mod world {
 
         /// Reads block id plus state flags (water/lava/air/solid/waterlogged).
         fn getBlockState(self, x: i32, y: i32, z: i32) -> Result<BlockStateInfo, GraftStatus>;
+
+        /// Starts an entity query for this world.
+        fn queryEntities(self) -> EntityQuery<'static>;
     }
 
     impl WorldExt for WorldRef {
@@ -641,6 +805,18 @@ pub mod world {
             host_call(HostOp::GetBlock, &req, &mut out)?;
             Ok(out)
         }
+
+        #[inline]
+        fn queryEntities(self) -> EntityQuery<'static> {
+            EntityQuery {
+                world: self,
+                entityType: None,
+                min: [0.0; 3],
+                max: [0.0; 3],
+                flags: 0,
+                tag: None,
+            }
+        }
     }
 
     /// Free-function forms (camelCase public API).
@@ -658,6 +834,12 @@ pub mod world {
         z: f64,
     ) -> Result<EntityRef, GraftStatus> {
         world.spawnEntity(entityType, x, y, z)
+    }
+
+    /// Starts an entity query. Call `.ofType()/.within()/.withTag()` then `.collect(buf)`.
+    #[inline]
+    pub fn queryEntities(world: WorldRef) -> EntityQuery<'static> {
+        world.queryEntities()
     }
 }
 
@@ -1565,6 +1747,81 @@ mod tests {
         second.discard().expect("discard");
         assert!(!second.isAlive());
         assert_eq!(second.motion().err(), Some(GraftStatus::NotFound));
+    }
+
+    #[test]
+    #[inline]
+    fn fish_tags_queries_and_blob_memory() {
+        let _guard = init_host();
+        let world = world::current().expect("current world");
+        let fish_type = Ident::new("minecraft", "tropical_fish");
+        let fish = world
+            .spawnEntity(fish_type, 5.0, 64.0, 5.0)
+            .expect("spawn fish");
+        let far_fish = world
+            .spawnEntity(fish_type, 80.0, 64.0, 80.0)
+            .expect("spawn far fish");
+
+        fish.addTag("graft:gen:7").expect("add generation tag");
+        fish.addTag("graft:gen:7").expect("tags are idempotent");
+        assert!(fish.hasTag("graft:gen:7").expect("has tag"));
+        assert!(!fish.hasTag("graft:gen:8").expect("missing tag"));
+
+        let mut found = [EntityRef::empty(); 8];
+        let page = world
+            .queryEntities()
+            .ofType(fish_type)
+            .withTag("graft:gen:7")
+            .within([0.0, 0.0, 0.0], [16.0, 80.0, 16.0])
+            .collect(&mut found)
+            .expect("query");
+        assert_eq!(page.count, 1);
+        assert!(!page.truncated);
+        assert_eq!(found[0], fish);
+
+        let all = world
+            .queryEntities()
+            .ofType(fish_type)
+            .collect(&mut found)
+            .expect("all fish");
+        assert_eq!(all.count, 2);
+
+        let empty: &mut [EntityRef] = &mut [];
+        assert_eq!(
+            world
+                .queryEntities()
+                .withTag("graft:gen:7")
+                .collect(empty)
+                .err(),
+            Some(GraftStatus::BufferTooSmall)
+        );
+
+        fish.removeTag("graft:gen:7").expect("remove tag");
+        assert!(!fish.hasTag("graft:gen:7").expect("removed"));
+        far_fish.discard().expect("discard far fish");
+
+        let memory = Ident::new("graft", "fish_memory");
+        data_attachment::AttachmentBuilder::new("graft", "fish_memory")
+            .target(data_attachment::AttachmentTarget::Entity)
+            .register()
+            .expect("register blob attachment");
+        let genes = [7u8, 3, 9, 1, 4];
+        data_attachment::setEntityBlob(fish, memory, &genes).expect("save genes");
+        let mut decoded = [0u8; 16];
+        let len = data_attachment::getEntityBlob(fish, memory, &mut decoded)
+            .expect("load genes")
+            .expect("blob present");
+        assert_eq!(len, genes.len());
+        assert_eq!(&decoded[..len], &genes);
+
+        let packed_map = [0b1010_0101u8, 0b1100_0011];
+        data_attachment::setWorldBlob(world, memory, &packed_map).expect("save map");
+        let mut map_buf = [0u8; 16];
+        let map_len = data_attachment::getWorldBlob(world, memory, &mut map_buf)
+            .expect("load map")
+            .expect("map present");
+        assert_eq!(map_len, packed_map.len());
+        assert_eq!(&map_buf[..map_len], &packed_map);
     }
 
     static EVENT_CALLS: AtomicU32 = AtomicU32::new(0);

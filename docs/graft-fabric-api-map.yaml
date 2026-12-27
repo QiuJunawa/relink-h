@@ -18,6 +18,29 @@ support_levels:
   partial: 只提供子集能力；未覆盖部分必须生成 TODO/诊断
   manual: 需要人工选择 Horizon 槽位或重写
   unsupported: 当前无法表达，例如 Mixin、反射、任意内部字段写入
+runtime_layers:
+  documented: 仅文档/映射覆盖
+  facade: graft-api 有封装或注册构造器
+  mock: graft-mock-host 与主机单测覆盖，但未接真实 Horizon bridge
+  bridged: 真实 Horizon relink-bridge 已接通并完成实机/基线验证
+  method_level: 已细化到方法签名、参数、返回值和事件载荷
+default_runtime: documented
+runtime_overrides:
+  entity.spawn: mock
+  entity.motion: mock
+  entity.velocity: mock
+  entity.rotation: mock
+  entity.teleport: mock
+  entity.discard: mock
+  entity.state_query: mock
+  entity.damage: mock
+  entity.tag: mock
+  entity.query: mock
+  world.world_border: mock
+  world.block_state: mock
+  data_attachment.register: facade
+  data_attachment.scalar: mock
+  data_attachment.blob: mock
 categories:
 - core
 - registry
@@ -1246,4 +1269,44 @@ entries:
   kind: function
   support: adapted
   notes: '返回 BlockStateInfo { block, flags }；配合 BlockStateExt::isWater/isLiquid/isAir/isSolid；也提供 block_getter::getBlockState；flags 见 BlockStateFlags'
+- id: entity.tag
+  category: entity
+  fabric_symbols:
+  - net.minecraft.entity.Entity.addCommandTag
+  - net.minecraft.entity.Entity.removeCommandTag
+  - net.minecraft.entity.Entity.getCommandTags
+  graft_api: graft::entity::EntityExt::addTag
+  kind: function
+  support: adapted
+  notes: 'addTag/removeTag/hasTag；标签为最多 64 字节的精确字符串，可用于跨 tick 保存 graft:fish:<id> 等稳定分组。'
+- id: entity.query
+  category: entity
+  fabric_symbols:
+  - net.minecraft.world.World.getEntitiesByClass
+  - net.minecraft.world.World.getOtherEntities
+  - net.minecraft.world.EntityView.getEntitiesByClass
+  graft_api: graft::world::queryEntities
+  kind: query
+  support: partial
+  notes: '无分配 builder：queryEntities().ofType(id).within(min,max).withTag(tag).collect(&mut buf)；单次最多 32 个句柄，truncated=true 表示仍有结果未返回。'
+- id: data_attachment.scalar
+  category: data
+  fabric_module: fabric-data-attachment-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.attachment.v1.AttachmentTarget.getAttached
+  - net.fabricmc.fabric.api.attachment.v1.AttachmentTarget.setAttached
+  graft_api: graft::data_attachment::get
+  kind: function
+  support: partial
+  notes: 当前仅支持 i64 标量；适合少量位标记和打包整数，不适合基因数组或探索地图。
+- id: data_attachment.blob
+  category: data
+  fabric_module: fabric-data-attachment-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.attachment.v1.AttachmentType
+  - net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry
+  graft_api: graft::data_attachment::getBlob
+  kind: function
+  support: partial
+  notes: 'getBlob/setBlob 与 Entity/World 便捷方法；单 blob 最多 512 字节，需要先注册 Attachment；不是完整 Codec/NBT、同步或区块持久化实现。'
 inventory: fabric-api-inventory.yaml

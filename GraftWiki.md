@@ -706,6 +706,8 @@ if let Ok(w) = world::current() {
 | `EntityExt::discard()` | 移除实体（无掉落），句柄失效 |
 | `EntityExt::isAlive() / isOnGround() / isInWater() / getType() / getHealth()` | 状态查询 |
 | `EntityExt::damage(amount, source)` | 造成伤害（死亡后 `isAlive()` 为 false） |
+| `EntityExt::addTag(tag) / removeTag(tag) / hasTag(tag)` | 原版命令标签，可跨 tick 保存鱼群编号 |
+| `world::queryEntities(world)` | 构造实体查询：`.ofType(id).within(min,max).withTag(tag).collect(&mut buf)` |
 | `world::current() -> Result<WorldRef, GraftStatus>` | 当前世界句柄 |
 | `world::WorldExt::info(self) -> Result<WorldInfo, GraftStatus>` | 世界快照：维度、时间 |
 | `world::WorldExt::getWorldBorder() -> Result<WorldBorder, GraftStatus>` | 世界边界：`getBounds()`、`contains(x,z)`、`distanceTo(x,z)`、`clamp(x,z,margin)` |
@@ -788,6 +790,25 @@ let _ = data_attachment::AttachmentBuilder::new("my_mod", "charge")
 let _ = data_attachment::set_global(charge, 5);
 let _ = data_attachment::get_global(charge);
 ```
+
+基因数组、探索地图位图等小块二进制数据使用 blob 附件（单值最多 512 字节）：
+
+```rust
+let memory = Ident::new("graft_fish", "genes_v1");
+data_attachment::AttachmentBuilder::new("graft_fish", "genes_v1")
+    .target(data_attachment::AttachmentTarget::Entity)
+    .register()?;
+
+let genes = [7u8, 3, 9, 1, 4];
+data_attachment::setEntityBlob(fish, memory, &genes)?;
+
+let mut buf = [0u8; 512];
+if let Some(len) = data_attachment::getEntityBlob(fish, memory, &mut buf)? {
+    let loaded = &buf[..len];
+}
+```
+
+世界探索地图可使用 `setWorldBlob` / `getWorldBlob`。超过 512 字节的数据应拆成多个 key，或等待后续分块 SavedData API。
 
 ### 7.6 内容注册：方块、物品、生物群系、维度、职业、音效
 
@@ -1168,7 +1189,7 @@ Fabric/Minecraft 中实体移动由 `Entity`/`Mob` 本体完成，Fabric API 不
 
 #### 9.3.2 Graft 当前已实装的写法
 
-> 下面使用当前 `crates/graft-api` 已实装的 camelCase API：`world.getWorldBorder()`、`EntityRef::getPosition/getDeltaMovement/setDeltaMovement/teleportTo/getHalfWidth/isAlive`、`world.spawnEntity`、`world.getBlockState`。Horizon 侧对应底层接口是 `level_spawn_entity`、`entity_velocity`、`entity_set_velocity`、`entity_set_rotation`、`entity_discard`、`level_world_border` 与方块状态查询。
+> 下面使用当前 `crates/graft-api` 与 `graft-mock-host` 已实现并通过主机单测的 camelCase API：`world.getWorldBorder()`、`EntityRef::getPosition/getDeltaMovement/setDeltaMovement/teleportTo/getHalfWidth/isAlive/addTag/hasTag`、`world.spawnEntity`、`world.queryEntities`、`world.getBlockState` 和 `data_attachment` blob。**这些操作码仍需在 Windows 真实 `relink-bridge` 接入后才能在实机生效。** Horizon 侧候选底层接口是 `level_spawn_entity`、`entity_velocity`、`entity_set_velocity`、`entity_set_rotation`、`entity_discard`、`level_world_border` 与方块状态查询。
 
 ```rust
 use graft::entity::EntityExt;
@@ -1240,6 +1261,45 @@ fn isWaterForFish(world: WorldRef, explored: &impl Fn(i32, i32) -> bool, x: i32,
 ```
 
 选择“保留哪条鱼记忆”时直接用 `border.distanceTo(x, z)` 比较即可：所有存活鱼都在边界内时数值越小越靠近边界；越界鱼会得到负数，仍比内部鱼更靠外。
+
+#### 9.3.3 查找同批鱼并保存基因
+
+生成时给鱼写入批次标签，之后可用类型、范围和标签组合查询。查询结果写入调用方提供的固定数组，不在 no_std 边界分配 `Vec`：
+
+```rust
+use graft::entity::EntityExt;
+use graft::world::WorldExt;
+use graft::{data_attachment, EntityRef, GraftStatus, Ident, WorldRef};
+
+const MAX_FISH: usize = 32;
+
+fn rememberGenes(fish: EntityRef, genes: &[u8]) -> Result<(), GraftStatus> {
+    fish.addTag("graft:school:fixed-point-1")?;
+    let memory = Ident::new("graft_fish", "genes_v1");
+    data_attachment::setEntityBlob(fish, memory, genes)
+}
+
+fn tickSchool(world: WorldRef) -> Result<(), GraftStatus> {
+    let mut fish = [EntityRef::empty(); MAX_FISH];
+    let page = world
+        .queryEntities()
+        .ofType(Ident::new("minecraft", "tropical_fish"))
+        .withTag("graft:school:fixed-point-1")
+        .collect(&mut fish)?;
+
+    let mut i = 0usize;
+    while i < page.count {
+        let candidate = fish[i];
+        if candidate.isAlive() {
+            // 读取基因/记忆，执行 tickFish 和淘汰逻辑。
+        }
+        i += 1;
+    }
+    Ok(())
+}
+```
+
+固定 10×10 探索地图可以打包成 100 bit（13 字节），通过 `setWorldBlob` 保存；长度不固定的基因数组使用实体 blob。单个 blob 上限为 512 字节，更大的记忆应拆 key 或使用后续分块存储。缺氧和上岸脱水伤害仍交给原版机制结算，模组只根据血量/死亡事件决定是否转移记忆。
 
 路线 B 的 Mixin 方案（规划中）可以把上面的兜底挪到 `Entity.move` 的统一拦截点；在 Mixin 落地前，用 `event::on_server_tick_end` / `on_client_tick_end` 每 tick 调用 `tickFish` 就足够覆盖 AI 鱼的移动。
 

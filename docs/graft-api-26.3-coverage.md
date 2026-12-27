@@ -2,7 +2,7 @@
 
 - Fabric API `0.170.0` / Minecraft `26.3` / commit `d70742fc2078992e3848a3a4263267896c09a4a0`
 - 模块数：**49**；API Java 文件：**431**；公开 API 类型：**620**
-- 映射条目：**130**（`docs/graft-fabric-api-map.yaml`）
+- 映射条目：**134**（`docs/graft-fabric-api-map.yaml`）
 
 | Fabric 模块 | 版本 | API 文件/类型 | 映射支持 | Graft facade | 说明 |
 | --- | --- | ---: | --- | --- | --- |
@@ -20,7 +20,7 @@
 | `fabric-convention-tags-v2` | 4.10.9 | 11/11 | adapted | `graft::convention_tags` | version=4.10.9; types: ConventionalBiomeTags, ConventionalBlockItemTags, ConventionalBlockTags, ConventionalEnchantmentTags, ConventionalEntityTypeTags, Convent |
 | `fabric-crash-report-info-v1` | 1.0.9 | 0/0 | adapted | `graft::crash_report<br>graft::crash_report::add_info` | version=1.0.9; types: ；additional crash report info entries. |
 | `fabric-creative-tab-api-v1` | 5.0.26 | 4/6 | adapted | `graft::creative_tab` | version=5.0.26; types: CreativeModeTabEvents, FabricCreativeModeInventoryScreen, FabricCreativeModeTab, FabricCreativeModeTabOutput, ModifyOutput, ModifyOutputA |
-| `fabric-data-attachment-api-v1` | 2.2.40 | 6/7 | adapted | `graft::data_attachment<br>graft::data_attachment::AttachmentBuilder` | version=2.2.40; types: AttachmentRegistry, AttachmentSyncPredicate, AttachmentTarget, AttachmentType, Builder, GlobalAttachments, GlobalAttachmentsProvider；worl |
+| `fabric-data-attachment-api-v1` | 2.2.40 | 6/7 | adapted, partial | `graft::data_attachment<br>graft::data_attachment::AttachmentBuilder<br>graft::data_attachment::get<br>graft::data_attachment::getBlob` | version=2.2.40; types: AttachmentRegistry, AttachmentSyncPredicate, AttachmentTarget, AttachmentType, Builder, GlobalAttachments, GlobalAttachmentsProvider；worl |
 | `fabric-data-generation-api-v1` | 27.4.8 | 26/29 | partial | `graft::data_generation` | version=27.4.8; types: AliasGroupBuilder, DataGeneratorEntrypoint, Entries, FabricAdvancementBuilder, FabricAdvancementProvider, FabricBlockLootSubProvider, Fab |
 | `fabric-debug-api-v1` | 1.0.9 | 5/5 | adapted | `graft::debug_api` | version=1.0.9; types: ClientDebugSubscriptionRegistry, DebugRendererFactory, DebugRendererRegistry, DebugValueFactory, EntityDebugSubscriptionRegistry；debug ent |
 | `fabric-dimensions-v1` | 5.1.24 | 1/2 | partial | `graft::dimensions` | version=5.1.24; types: DimensionEvents, ModifyAttributes；dimension effect metadata; teleport/worldgen semantics require Horizon bridge. |
