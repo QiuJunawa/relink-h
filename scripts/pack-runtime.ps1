@@ -34,6 +34,9 @@ param(
     [switch]$NoZip,
     [switch]$NoChecksum,
     [switch]$AllowNoPatch,
+    [switch]$NoPatch,
+    [switch]$NoResources,
+    [switch]$NoDevMods,
     [switch]$Force
 )
 
@@ -206,31 +209,38 @@ if (-not $launcherPath) {
 Write-Info ("启动器: " + $launcherPath)
 
 # ---------------------------------------------------------------- 资源目录
-if ([string]::IsNullOrWhiteSpace($Resources)) {
-    $resCandidates = @(
-        (Join-Path $workspacePath ("hz-latest\.local\horizon-client\" + $HorizonVersion)),
-        (Join-Path $workspacePath "hz-latest\.local\horizon-client\26.3")
-    )
-    foreach ($c in $resCandidates) {
-        if (Test-Path -LiteralPath $c -PathType Container) {
-            $Resources = $c
-            break
+$resourcesPath = ""
+if ($NoResources) {
+    Write-Info "已指定 -NoResources：不打包也不引用 Horizon 资源（由玩家本机 horizon-prepare --prepare 生成）。"
+} else {
+    if ([string]::IsNullOrWhiteSpace($Resources)) {
+        $resCandidates = @(
+            (Join-Path $workspacePath ("hz-latest\.local\horizon-client\" + $HorizonVersion)),
+            (Join-Path $workspacePath "hz-latest\.local\horizon-client\26.3")
+        )
+        foreach ($c in $resCandidates) {
+            if (Test-Path -LiteralPath $c -PathType Container) {
+                $Resources = $c
+                break
+            }
         }
     }
+    $resourcesPath = Get-NormalizedPath $Resources
+    if (-not $resourcesPath -or -not (Test-Path -LiteralPath $resourcesPath -PathType Container)) {
+        Stop-Pack ("找不到 Horizon 资源目录（应包含 horizon-resources.json）。默认查找 hz-latest\.local\horizon-client\26.3，可用 -Resources 指定；不带资源打包请加 -NoResources。")
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $resourcesPath "horizon-resources.json") -PathType Leaf)) {
+        Stop-Pack ("资源目录缺少 horizon-resources.json: " + $resourcesPath)
+    }
+    Write-Info ("资源目录: " + $resourcesPath)
 }
-$resourcesPath = Get-NormalizedPath $Resources
-if (-not $resourcesPath -or -not (Test-Path -LiteralPath $resourcesPath -PathType Container)) {
-    Stop-Pack ("找不到 Horizon 资源目录（应包含 horizon-resources.json）。默认查找 hz-latest\.local\horizon-client\26.3，可用 -Resources 指定。")
-}
-if (-not (Test-Path -LiteralPath (Join-Path $resourcesPath "horizon-resources.json") -PathType Leaf)) {
-    Stop-Pack ("资源目录缺少 horizon-resources.json: " + $resourcesPath)
-}
-Write-Info ("资源目录: " + $resourcesPath)
 
 # ---------------------------------------------------------------- 补丁选择
 $patchPath = ""
 $patchInfo = $null
-if (-not [string]::IsNullOrWhiteSpace($Patch)) {
+if ($NoPatch) {
+    Write-Info "已指定 -NoPatch：忽略任何 .hpatch，生成 0 模组纯运行时（玩家可自行把补丁放进 mods\）。"
+} elseif (-not [string]::IsNullOrWhiteSpace($Patch)) {
     $patchPath = Get-NormalizedPath $Patch
     if (-not $patchPath -or -not (Test-Path -LiteralPath $patchPath -PathType Leaf)) {
         Stop-Pack ("找不到补丁文件: " + $Patch)
@@ -302,7 +312,10 @@ function Add-DevSourceFromPath([string]$rawPath, [string]$fallbackName) {
     }
 }
 
-if ($DevMods.Count -gt 0) {
+if ($NoDevMods) {
+    $script:devSources = @()
+    Write-Info "已指定 -NoDevMods：不打包任何资源包（--dev-mod）。"
+} elseif ($DevMods.Count -gt 0) {
     foreach ($item in $DevMods) {
         Add-DevSourceFromPath $item ""
     }
@@ -333,9 +346,9 @@ if ($DevMods.Count -gt 0) {
         }
     }
 }
-if ($script:devSources.Count -eq 0) {
+if (-not $NoDevMods -and $script:devSources.Count -eq 0) {
     Write-Host "[pack-runtime] 警告: 没找到资源包（horizon-mod.toml / sounds-assets.zip）；运行时将不挂载 --dev-mod。" -ForegroundColor Yellow
-} else {
+} elseif ($script:devSources.Count -gt 0) {
     Write-Info ("资源包: " + (($script:devSources | ForEach-Object { $_.Name }) -join ", "))
 }
 
@@ -421,7 +434,10 @@ Hook 槽位的模组仍需在构建时用多个 --mod 合成一个 bundle.hpatch
     }
 
     # ------------------------------------------------------------ 复制 Horizon 资源
-    if ($ExternalResources) {
+    if ($NoResources) {
+        $resourcesField = $null
+        Write-Step "不包含 Horizon 资源（玩家本机 horizon-prepare --prepare 提供）"
+    } elseif ($ExternalResources) {
         $resourcesField = $resourcesPath
         Write-Step "资源目录保持外部引用（不复制）"
     } else {
@@ -458,7 +474,9 @@ Hook 槽位的模组仍需在构建时用多个 --mod 合成一个 bundle.hpatch
     $manifest["baseline_file"] = "horizon-baseline.exe"
     $manifest["baseline_sha256"] = $baselineSha
     $manifest["baseline_size"] = $baselineSize
-    $manifest["resources"] = $resourcesField
+    if ($null -ne $resourcesField) {
+        $manifest["resources"] = $resourcesField
+    }
     $manifest["dev_mods"] = [string[]]$devNames
     $manifest["bundled_patch"] = if ($patchPath) { "mods/bundle.hpatch" } else { $null }
     $json = $manifest | ConvertTo-Json -Depth 6
@@ -500,11 +518,23 @@ exit /b %CODE%
         $modsLine = "  mods\                  组合补丁与资源包目录"
     }
 
+    if ($NoResources) {
+        $resourcesHeaderNote = "本包不附带 Horizon 游戏资源：玩家本机需先准备好 Horizon 资源（运行 Horizon 的 horizon-prepare --prepare，或按游戏提示准备）。"
+        $resourceDirLine = "  （无 resources\：本包不附带游戏资源，由玩家本机 prepare 生成）"
+    } elseif ($ExternalResources) {
+        $resourcesHeaderNote = ""
+        $resourceDirLine = "  （无 resources\：运行时清单引用外部资源路径）"
+    } else {
+        $resourcesHeaderNote = ""
+        $resourceDirLine = "  resources\             Horizon 游戏资源"
+    }
+
     $readmeText = @"
 Graft 运行时包 $RuntimeId（Horizon $HorizonVersion）
 ============================================================
 
 这个目录已经是可直接运行的运行时，不需要 Horizon 源码、Rust 工具链，也不会重建基线。
+$resourcesHeaderNote
 
 启动方式
   1) 双击 start-graft.cmd
@@ -518,7 +548,7 @@ $firstStartText
   runtime.json           运行时清单（基线校验、资源路径）
   horizon-baseline.exe   预构建 Graft/Horizon 基线（不要手改）
 $modsLine
-  resources\             Horizon 游戏资源（若打包时选择外部资源则无此项）
+$resourceDirLine
   <资源包>\             模组资源包（音效/翻译/贴图等）
   cache\                 首次运行后自动生成，可随时删除重建
 "@
