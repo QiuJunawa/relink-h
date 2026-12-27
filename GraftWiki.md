@@ -1724,7 +1724,7 @@ gh release create runtime-26.3-r2 `
 
 启动器支持在 `mods\` 中放置多个由新版工具生成的 `.hpatch`，并在首次启动或补丁变化时自动重新链接合并；多个模组也可以按 `priority` 订阅同一个 ABI v2 槽位。如果补丁来自旧版工具、缺少 link bundle，或多订阅槽位仍使用 ABI v1 基线，启动器会给出明确错误。发布固定整合包时，仍推荐用多个 `--mod` 或 `relink-h merge` 预合成一个 bundle。资源包目录（含 `horizon-mod.toml`）可以和补丁并存。
 
-> **合规边界：** 完整运行时包含 Horizon 基线 exe 与游戏资源，只能在 Horizon 许可允许的范围内私下分发或发布。公开 GitHub Release 前必须确认许可；不确定时，Release 只上传 Graft 自身代码、`.hpatch`、SHA-256 和构建说明，让玩家使用自己的 Horizon 文件生成运行时。
+> **合规边界：** Graft / Relink-H 自身代码采用与 Horizon 官方一致的 LGPL-3.0-or-later（见仓库 `LICENSE`）。完整运行时里包含的 Horizon 基线 exe 属于 Horizon 的 LGPL-3.0-or-later 作品，游戏资源属于 Mojang/Microsoft；分发时须随附许可证与对应源码（LGPL 要求允许接收者对库部分修改并重新链接），且不要分发不属于你的游戏资源。不确定时，Release 只上传 Graft 自身代码、`.hpatch`、SHA-256 和构建说明，让玩家使用自己的 Horizon 文件生成运行时。
 
 ### 13.7 合规、安全与常见坑
 

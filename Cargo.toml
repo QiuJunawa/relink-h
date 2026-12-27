@@ -5,4 +5,4 @@ members = ["crates/relink-h", "crates/relink-site", "crates/graft-launcher", "cr
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "LGPL-3.0-or-later"

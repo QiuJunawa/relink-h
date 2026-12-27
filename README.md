@@ -412,3 +412,12 @@ relink-h build --baseline <baseline.exe> --map <baseline.map> \
 - `runtime_overrides: mock` 只代表云端 API 编组和 mock host 测试通过；`HostOp 121–133` 尚未接入 Windows 真实 Horizon `relink-bridge`，实机能力以 bridge 和基线验证为准。
 - 事件订阅仍为单回调 ABI 与 mock 单订阅者；Horizon 侧多订阅分发器/优先级执行仍需实现。
 - `translate_suggestions.exe`、JetBrains 插件与 Gradle 式工作流尚未实现；`docs/fabric-api-inventory.yaml` + 120 条映射已为其准备机器可读输入。
+
+---
+
+## 许可证
+
+Graft / Relink-H 采用 **[GNU Lesser General Public License v3.0 or later](LICENSE)（LGPL-3.0-or-later）**，与 Horizon 官方许可保持一致。完整条款见仓库根目录的 `LICENSE`，随附的 GPL-3.0 文本见 `LICENSES/GPL-3.0.txt`。
+
+- `extras/horizon/` 下源自或改编自 Horizon 的桥接、启动界面覆盖层等代码，同样按 LGPL-3.0-or-later 分发；Horizon 项目的版权归 Horizon Team 及其贡献者所有。
+- 第三方依赖保留各自的许可证；Horizon 基线 exe 与 Minecraft 游戏资源属于各自权利人，不在本仓库许可证的授权范围内。
