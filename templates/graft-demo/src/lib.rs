@@ -74,7 +74,8 @@ pub extern "C" fn graft_demo_on_tick() -> u32 {
         if id != 0 {
             let _ = input::is_pressed(graft::KeyBindingId { id });
         }
-        let _ = debug::overlay_bytes(b"[graft-demo] heartbeat\n");
+        // Keep polling the key binding, but do not write a periodic heartbeat
+        // into the debug overlay: it leaks into the HUD/action bar every 5 s.
     }
     42
 }
