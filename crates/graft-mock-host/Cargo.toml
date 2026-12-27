@@ -1,0 +1,13 @@
+[package]
+name = "graft-mock-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "No_std mock implementation of graft_* host functions for unit tests and synthetic baseline end-to-end tests."
+
+[lib]
+name = "graft_mock_host"
+path = "src/lib.rs"
+
+[dependencies]
+graft-abi = { path = "../graft-abi" }

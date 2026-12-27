@@ -1,0 +1,10 @@
+[package]
+name = "graft-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Graft stable C ABI types, handles and host function declarations (no_std, Fabric-shaped facade)."
+
+[lib]
+name = "graft_abi"
+path = "src/lib.rs"

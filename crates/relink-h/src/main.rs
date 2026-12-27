@@ -30,6 +30,7 @@ USAGE:\n\
   relink-h build --baseline <exe> --mod <dir>... --out <patch.hpatch> [options]\n\
       [--map <symbols.json|linker.map>] [--apply-out <moded.exe>] [--keep-aslr] [--verify]\n\
       [--rustc <path>] [--target <triple>] [--obj-dir <dir>] [--edition 2024]\n\
+      [--api-lib-dir <dir containing libgraft.rlib + libgraft_abi.rlib>]\n\
   relink-h apply --patch <patch.hpatch> --baseline <exe> --out <moded.exe>\n\
       [--keep-aslr] [--launch] [--verify]\n\
 \n\
@@ -498,6 +499,7 @@ fn compile_mod_object(
     mod_dir: &Path,
     id: &str,
     obj_dir: &Path,
+    api_lib_dir: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let mod_dir = fs::canonicalize(mod_dir)
         .map_err(|e| format!("mod {id:?}: cannot resolve directory {}: {e}", mod_dir.display()))?;
@@ -509,7 +511,7 @@ fn compile_mod_object(
     // rustc runs with cwd = mod_dir, so the output path must be absolute.
     let obj_dir = fs::canonicalize(obj_dir).map_err(|e| format!("cannot resolve {}: {e}", obj_dir.display()))?;
     let obj = obj_dir.join(format!("{id}.obj"));
-    let args = vec![
+    let mut args = vec![
         "--edition".to_string(),
         edition.to_string(),
         "--crate-type".to_string(),
@@ -530,6 +532,29 @@ fn compile_mod_object(
         "-o".to_string(),
         obj.display().to_string(),
     ];
+    if let Some(api_dir) = api_lib_dir {
+        let api_dir = fs::canonicalize(api_dir)
+            .map_err(|e| format!("cannot resolve --api-lib-dir {}: {e}", api_dir.display()))?;
+        let graft = api_dir.join("libgraft.rlib");
+        let graft_abi = api_dir.join("libgraft_abi.rlib");
+        if !graft.is_file() || !graft_abi.is_file() {
+            return Err(format!(
+                "--api-lib-dir {} must contain libgraft.rlib and libgraft_abi.rlib (build graft-api/graft-abi for {target} first)",
+                api_dir.display()
+            ));
+        }
+        args.push("--extern".to_string());
+        args.push(format!("graft={}", graft.display()));
+        args.push("--extern".to_string());
+        args.push(format!("graft_abi={}", graft_abi.display()));
+        args.push("-L".to_string());
+        args.push(format!("dependency={}", api_dir.display()));
+        let deps = api_dir.join("deps");
+        if deps.is_dir() {
+            args.push("-L".to_string());
+            args.push(format!("dependency={}", deps.display()));
+        }
+    }
     let out = Command::new(rustc)
         .args(&args)
         .current_dir(&mod_dir)
@@ -558,6 +583,8 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     let rustc = p.one("rustc")?.unwrap_or_else(|| "rustc".to_string());
     let target = p.one("target")?.unwrap_or_else(|| "x86_64-pc-windows-msvc".to_string());
     let edition = p.one("edition")?.unwrap_or_else(|| "2024".to_string());
+    let api_lib_dir = p.one("api-lib-dir")?;
+    let api_lib_dir = api_lib_dir.as_deref().map(Path::new);
     let apply_out = p.one("apply-out")?;
     let do_verify = p.flag("verify") || apply_out.is_some();
     let keep_aslr = p.flag("keep-aslr");
@@ -601,7 +628,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
             Some(d) => PathBuf::from(d),
             None => m.dir.join(".relink").join("obj"),
         };
-        let obj_path = compile_mod_object(&rustc, &target, &edition, &m.dir, id, &obj_dir)?;
+        let obj_path = compile_mod_object(&rustc, &target, &edition, &m.dir, id, &obj_dir, api_lib_dir)?;
         let obj_bytes = fs::read(&obj_path).map_err(|e| format!("cannot read {}: {e}", obj_path.display()))?;
         println!("  compiled {} -> {} ({} bytes)", id, obj_path.display(), obj_bytes.len());
         objects.push(ModObject {

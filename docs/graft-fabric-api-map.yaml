@@ -1,0 +1,1249 @@
+schema_version: 1
+status: draft
+target:
+  loader: graft
+  minecraft: '26.3'
+  fabric_api: 0.170.0
+  mappings: yarn
+  abi_version: 2
+  fabric_api_commit: d70742fc2078992e3848a3a4263267896c09a4a0
+conventions:
+  identifier: Java Identifier(namespace, path) -> graft::Ident::new(namespace, path)
+  handles: 'Java 对象引用 -> 带 generation 的 #[repr(C)] 句柄；仅在当前回调/租约内有效'
+  binding: 跨边界只走 extern "C"；Rust panic 不得越过 FFI 边界
+  registration_phase: 注册类调用只允许在启动阶段执行；运行期写入返回 NotAllowed
+support_levels:
+  direct: 语义与调用方式基本一致，可自动替换
+  adapted: 语义对应，但参数、句柄或生命周期需要包装
+  partial: 只提供子集能力；未覆盖部分必须生成 TODO/诊断
+  manual: 需要人工选择 Horizon 槽位或重写
+  unsupported: 当前无法表达，例如 Mixin、反射、任意内部字段写入
+categories:
+- core
+- registry
+- registry_modify
+- world
+- player
+- entity
+- event
+- input
+- chat
+- debug
+- gui
+- render
+- audio
+- settings
+- networking
+- command
+- tag
+- data
+- client
+- content
+- worldgen
+- resource
+- permission
+- menu
+- transfer
+- protocol
+- serialization
+- test
+- build
+entries:
+- id: core.identifier
+  category: core
+  fabric_symbols:
+  - net.minecraft.util.Identifier
+  graft_api: graft::Ident
+  kind: type
+  support: direct
+  transform: new Identifier(ns, path) -> graft::Ident::new(ns, path)
+- id: player.player_ref
+  category: player
+  fabric_symbols:
+  - net.minecraft.entity.player.PlayerEntity
+  graft_api: graft::player::PlayerRef
+  kind: handle
+  support: adapted
+  notes: 只读句柄；跨回调保存前需复制为 owned 值或重新解析
+- id: entity.entity_ref
+  category: entity
+  fabric_symbols:
+  - net.minecraft.entity.Entity
+  graft_api: graft::entity::EntityRef
+  kind: handle
+  support: adapted
+  notes: 句柄含 generation，实体销毁后访问返回 NotFound
+- id: world.world_ref
+  category: world
+  fabric_symbols:
+  - net.minecraft.world.World
+  graft_api: graft::world::WorldRef
+  kind: handle
+  support: adapted
+  notes: 只读世界信息查询；首期不开放任意世界写入
+- id: block.register
+  category: registry
+  fabric_module: fabric-object-builder-api-v1
+  fabric_symbols:
+  - net.minecraft.block.Block
+  - net.minecraft.block.AbstractBlock$Settings
+  graft_api: graft::registry::block::BlockBuilder
+  kind: registry
+  support: partial
+  requires_slot: true
+  notes: 依赖 Horizon 启动期方块注册表写入槽位；未验证前只输出迁移建议
+- id: block.properties
+  category: registry
+  fabric_symbols:
+  - net.minecraft.block.AbstractBlock$Settings
+  graft_api: graft::registry::block::BlockSettings
+  kind: builder
+  support: partial
+  notes: 仅映射游戏语义属性，不承诺 1:1 覆盖所有内部字段
+- id: item.register
+  category: registry
+  fabric_symbols:
+  - net.minecraft.item.Item
+  graft_api: graft::registry::item::ItemBuilder
+  kind: registry
+  support: partial
+  requires_slot: true
+- id: item.component
+  category: registry
+  fabric_module: fabric-item-api-v1
+  fabric_symbols:
+  - net.minecraft.component.ComponentType
+  graft_api: graft::item::component
+  kind: registry
+  support: partial
+  requires_slot: true
+  notes: 物品组件类型注册与读写分开建模；数据组件映射需按选定版本核对
+- id: entity_type.register
+  category: registry
+  fabric_symbols:
+  - net.minecraft.entity.EntityType
+  graft_api: graft::registry::entity_type::EntityTypeBuilder
+  kind: registry
+  support: partial
+  requires_slot: true
+- id: biome.register
+  category: registry
+  fabric_symbols:
+  - net.minecraft.world.biome.Biome
+  graft_api: graft::registry::biome
+  kind: registry
+  support: manual
+  requires_slot: true
+  notes: 与数据包/世界生成强耦合；先人工迁移，验证槽位后再降为 partial
+- id: dimension.register
+  category: registry
+  fabric_symbols:
+  - net.minecraft.world.dimension.DimensionType
+  graft_api: graft::registry::dimension
+  kind: registry
+  support: manual
+  requires_slot: true
+  notes: 世界生成与传送逻辑耦合，风险最高；首期不自动转译
+- id: villager_profession.register
+  category: registry
+  fabric_symbols:
+  - net.minecraft.village.VillagerProfession
+  graft_api: graft::registry::villager_profession
+  kind: registry
+  support: partial
+  requires_slot: true
+- id: sound.register
+  category: registry
+  fabric_symbols:
+  - net.minecraft.sound.SoundEvent
+  graft_api: graft::registry::sound::SoundEventBuilder
+  kind: registry
+  support: partial
+  requires_slot: true
+  notes: 复用 Sounds 2.6.0 移植已验证的宿主路径；注册能力仍以基线槽位为准
+- id: registry.modify
+  category: registry_modify
+  fabric_concept: 修改既有注册项/运行时替换（Fabric 中常借助 Mixin 或实现层访问）
+  fabric_symbols: []
+  graft_api: graft::registry::modify
+  kind: operation
+  support: manual
+  notes: 默认不开放任意覆写；只允许 Horizon 基线预留的显式修改槽位
+- id: event.server_tick_end
+  category: event
+  fabric_module: fabric-lifecycle-events-v1
+  fabric_concept: 服务端世界 tick 结束事件
+  fabric_symbols: []
+  graft_api: graft::event::server_tick_end
+  kind: event
+  support: adapted
+  notes: 符号与回调签名在选定 Fabric 版本后导出核对
+- id: event.client_tick_end
+  category: event
+  fabric_module: fabric-lifecycle-events-v1
+  fabric_concept: 客户端 tick 结束事件
+  fabric_symbols: []
+  graft_api: graft::event::client_tick_end
+  kind: event
+  support: adapted
+  notes: 仅客户端；用于轮询热键/UI 状态时注意主线程约束
+- id: event.player_join
+  category: event
+  fabric_module: fabric-entity-events-v1
+  fabric_concept: 玩家加入/离开事件
+  fabric_symbols: []
+  graft_api: graft::event::player_join
+  kind: event
+  support: adapted
+- id: event.use_block
+  category: event
+  fabric_module: fabric-events-interaction-v0
+  fabric_concept: 玩家使用方块事件
+  fabric_symbols: []
+  graft_api: graft::event::use_block
+  kind: event
+  support: adapted
+- id: event.attack_entity
+  category: event
+  fabric_module: fabric-events-interaction-v0
+  fabric_concept: 玩家攻击实体事件
+  fabric_symbols: []
+  graft_api: graft::event::attack_entity
+  kind: event
+  support: adapted
+- id: input.key_binding
+  category: input
+  fabric_module: fabric-key-mapping-api-v1
+  fabric_symbols:
+  - net.minecraft.client.option.KeyBinding
+  - net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper
+  graft_api: graft::input::register
+  kind: function
+  support: adapted
+  notes: 热键注册及按下/释放事件；需客户端初始化阶段
+- id: input.key_event
+  category: input
+  fabric_concept: 监测热键状态变化
+  fabric_symbols: []
+  graft_api: graft::input::on_key
+  kind: event
+  support: adapted
+- id: chat.send
+  category: chat
+  fabric_concept: 玩家发送聊天消息
+  fabric_symbols: []
+  graft_api: graft::chat::send
+  kind: function
+  support: adapted
+- id: chat.on_message
+  category: chat
+  fabric_module: fabric-message-api-v1
+  fabric_concept: 接收/发送聊天消息事件
+  fabric_symbols: []
+  graft_api: graft::chat::on_message
+  kind: event
+  support: adapted
+- id: debug.overlay
+  category: debug
+  fabric_concept: F3 调试信息叠加
+  fabric_symbols: []
+  graft_api: graft::debug::overlay
+  kind: function
+  support: partial
+  notes: 首期只提供文本行叠加接口
+- id: gui.screen
+  category: gui
+  fabric_module: fabric-screen-api-v1
+  fabric_concept: Screen/Widget 与 ScreenEvents
+  fabric_symbols: []
+  graft_api: graft::gui
+  kind: module
+  support: partial
+  requires_slot: true
+  notes: 需要客户端渲染与输入槽位；首期只做最小 Screen/Widget 子集
+- id: render.shader
+  category: render
+  fabric_module: fabric-rendering-v1
+  fabric_concept: 自定义或替换着色器
+  fabric_symbols: []
+  graft_api: graft::render::shader
+  kind: module
+  support: manual
+  requires_slot: true
+  notes: 先做资源替换；任意渲染管线注入不承诺
+- id: settings.modify
+  category: settings
+  fabric_symbols: []
+  fabric_concept: 更改客户端/玩家设置项
+  graft_api: graft::settings
+  kind: module
+  support: partial
+  notes: 仅开放明确白名单字段；不暴露任意内部配置写入
+- id: audio.play
+  category: audio
+  fabric_symbols:
+  - net.minecraft.sound.SoundEvent
+  graft_api: graft::audio::play
+  kind: function
+  support: adapted
+  notes: 播放语义对齐；具体声道/音量参数需按 Horizon 音频层包装
+- id: module.fabric-advancement-api-v1
+  category: content
+  fabric_module: fabric-advancement-api-v1
+  fabric_concept: Fabric API module fabric-advancement-api-v1 (4 API files, 6 public API types)
+  graft_api: graft::advancement
+  kind: module
+  support: adapted
+  notes: 'version=1.0.5; types: AdvancementEvents, AdvancementSource, FabricAdvancementBuilder, Loaded, Modify, Replace'
+- id: module.fabric-api-base
+  category: core
+  fabric_module: fabric-api-base
+  fabric_concept: Fabric API module fabric-api-base (7 API files, 9 public API types)
+  graft_api: graft::api_base
+  kind: module
+  support: direct
+  notes: 'version=2.2.0; types: AutoInvokingEvent, Behavior, BooleanFunction, Event, EventFactory, EventResult, ExceptionHandling,
+    NbtType...'
+- id: module.fabric-api-bom
+  category: build
+  fabric_module: fabric-api-bom
+  fabric_concept: Fabric API module fabric-api-bom (0 API files, 0 public API types)
+  graft_api: graft::api_base::FABRIC_MODULES
+  kind: module
+  support: direct
+  notes: 'version=n/a; types: '
+- id: module.fabric-api-catalog
+  category: build
+  fabric_module: fabric-api-catalog
+  fabric_concept: Fabric API module fabric-api-catalog (0 API files, 0 public API types)
+  graft_api: graft::api_base::FABRIC_MODULES
+  kind: module
+  support: direct
+  notes: 'version=n/a; types: '
+- id: module.fabric-api-lookup-api-v1
+  category: registry
+  fabric_module: fabric-api-lookup-api-v1
+  fabric_concept: Fabric API module fabric-api-lookup-api-v1 (7 API files, 6 public API types)
+  graft_api: graft::lookup
+  kind: module
+  support: adapted
+  notes: 'version=2.0.28; types: ApiLookupMap, ApiProviderMap, BlockApiCache, BlockApiLookup, EntityApiLookup, ItemApiLookup'
+- id: module.fabric-biome-api-v1
+  category: worldgen
+  fabric_module: fabric-biome-api-v1
+  fabric_concept: Fabric API module fabric-biome-api-v1 (10 API files, 10 public API types)
+  graft_api: graft::biome
+  kind: module
+  support: partial
+  notes: 'version=20.2.5; types: BiomeModification, BiomeModificationContext, BiomeModifications, BiomeModifier, BiomeModifiers,
+    BiomeSelectionContext, BiomeSelectors, ModificationPhase...'
+- id: module.fabric-block-api-v1
+  category: registry
+  fabric_module: fabric-block-api-v1
+  fabric_concept: Fabric API module fabric-block-api-v1 (4 API files, 5 public API types)
+  graft_api: graft::block
+  kind: module
+  support: adapted
+  notes: 'version=3.1.4; types: Allow, BlockFunctionalityTags, FabricBlock, FabricBlockState, FluidFlowEvents'
+- id: module.fabric-block-getter-api-v2
+  category: world
+  fabric_module: fabric-block-getter-api-v2
+  fabric_concept: Fabric API module fabric-block-getter-api-v2 (2 API files, 2 public API types)
+  graft_api: graft::block_getter
+  kind: module
+  support: adapted
+  notes: 'version=2.0.12; types: FabricBlockGetter, RenderDataBlockEntity'
+- id: module.fabric-client-gametest-api-v1
+  category: test
+  fabric_module: fabric-client-gametest-api-v1
+  fabric_concept: Fabric API module fabric-client-gametest-api-v1 (18 API files, 14 public API types)
+  graft_api: graft::client_gametest
+  kind: module
+  support: partial
+  notes: 'version=6.0.17; types: ClientGameTestContext, FabricClientGameTest, TestDedicatedServerConnection, TestDedicatedServerContext,
+    TestInput, TestScreenshotCommonOptions, TestScreenshotComparisonAlgorithm, TestScreenshotComparisonOptions...'
+- id: module.fabric-command-api-v2
+  category: command
+  fabric_module: fabric-command-api-v2
+  fabric_concept: Fabric API module fabric-command-api-v2 (8 API files, 7 public API types)
+  graft_api: graft::command
+  kind: module
+  support: adapted
+  notes: 'version=3.1.6; types: ArgumentTypeRegistry, ClientCommandRegistrationCallback, ClientCommands, CommandRegistrationCallback,
+    EntitySelectorOptionRegistry, FabricClientCommandSource, FabricEntitySelectorParser'
+- id: module.fabric-content-registries-v0
+  category: content
+  fabric_module: fabric-content-registries-v0
+  fabric_concept: Fabric API module fabric-content-registries-v0 (11 API files, 13 public API types)
+  graft_api: graft::content_registries
+  kind: module
+  support: adapted
+  notes: 'version=15.0.12; types: Block2ObjectMap, DynamicPathTypeProvider, EntityFluidExtension, EntityFluidInteractionRegistry,
+    FlammableBlockRegistry, FluidBehavior, Item2ObjectMap, LandPathTypeRegistry...'
+- id: module.fabric-convention-tags-v2
+  category: tag
+  fabric_module: fabric-convention-tags-v2
+  fabric_concept: Fabric API module fabric-convention-tags-v2 (11 API files, 11 public API types)
+  graft_api: graft::convention_tags
+  kind: module
+  support: adapted
+  notes: 'version=4.10.9; types: ConventionalBiomeTags, ConventionalBlockItemTags, ConventionalBlockTags, ConventionalEnchantmentTags,
+    ConventionalEntityTypeTags, ConventionalFluidTags, ConventionalItemTags, ConventionalPotionTags...'
+- id: module.fabric-crash-report-info-v1
+  category: debug
+  fabric_module: fabric-crash-report-info-v1
+  fabric_concept: Fabric API module fabric-crash-report-info-v1 (0 API files, 0 public API types)
+  graft_api: graft::crash_report
+  kind: module
+  support: adapted
+  notes: 'version=1.0.9; types: '
+- id: module.fabric-creative-tab-api-v1
+  category: gui
+  fabric_module: fabric-creative-tab-api-v1
+  fabric_concept: Fabric API module fabric-creative-tab-api-v1 (4 API files, 6 public API types)
+  graft_api: graft::creative_tab
+  kind: module
+  support: adapted
+  notes: 'version=5.0.26; types: CreativeModeTabEvents, FabricCreativeModeInventoryScreen, FabricCreativeModeTab, FabricCreativeModeTabOutput,
+    ModifyOutput, ModifyOutputAll'
+- id: module.fabric-data-attachment-api-v1
+  category: data
+  fabric_module: fabric-data-attachment-api-v1
+  fabric_concept: Fabric API module fabric-data-attachment-api-v1 (6 API files, 7 public API types)
+  graft_api: graft::data_attachment
+  kind: module
+  support: adapted
+  notes: 'version=2.2.40; types: AttachmentRegistry, AttachmentSyncPredicate, AttachmentTarget, AttachmentType, Builder, GlobalAttachments,
+    GlobalAttachmentsProvider'
+- id: module.fabric-data-generation-api-v1
+  category: build
+  fabric_module: fabric-data-generation-api-v1
+  fabric_concept: Fabric API module fabric-data-generation-api-v1 (26 API files, 29 public API types)
+  graft_api: graft::data_generation
+  kind: module
+  support: partial
+  notes: 'version=27.4.8; types: AliasGroupBuilder, DataGeneratorEntrypoint, Entries, FabricAdvancementBuilder, FabricAdvancementProvider,
+    FabricBlockLootSubProvider, FabricBrewingProvider, FabricCodecDataProvider...'
+- id: module.fabric-debug-api-v1
+  category: debug
+  fabric_module: fabric-debug-api-v1
+  fabric_concept: Fabric API module fabric-debug-api-v1 (5 API files, 5 public API types)
+  graft_api: graft::debug_api
+  kind: module
+  support: adapted
+  notes: 'version=1.0.9; types: ClientDebugSubscriptionRegistry, DebugRendererFactory, DebugRendererRegistry, DebugValueFactory,
+    EntityDebugSubscriptionRegistry'
+- id: module.fabric-dimensions-v1
+  category: worldgen
+  fabric_module: fabric-dimensions-v1
+  fabric_concept: Fabric API module fabric-dimensions-v1 (1 API files, 2 public API types)
+  graft_api: graft::dimensions
+  kind: module
+  support: partial
+  notes: 'version=5.1.24; types: DimensionEvents, ModifyAttributes'
+- id: module.fabric-entity-events-v1
+  category: entity
+  fabric_module: fabric-entity-events-v1
+  fabric_concept: Fabric API module fabric-entity-events-v1 (9 API files, 40 public API types)
+  graft_api: graft::entity_events
+  kind: module
+  support: adapted
+  notes: 'version=6.0.8; types: AfterAdd, AfterDamage, AfterDeath, AfterEntityChange, AfterKilledOtherEntity, AfterPlayerChange,
+    AfterRemove, AfterRespawn...'
+- id: module.fabric-events-interaction-v0
+  category: event
+  fabric_module: fabric-events-interaction-v0
+  fabric_concept: Fabric API module fabric-events-interaction-v0 (14 API files, 20 public API types)
+  graft_api: graft::interaction
+  kind: module
+  support: adapted
+  notes: 'version=5.3.15; types: After, Allow, AttackBlockCallback, AttackEntityCallback, Before, BlockAttackInteractionAware,
+    BlockEvents, Canceled...'
+- id: module.fabric-game-rule-api-v1
+  category: data
+  fabric_module: fabric-game-rule-api-v1
+  fabric_concept: Fabric API module fabric-game-rule-api-v1 (3 API files, 8 public API types)
+  graft_api: graft::game_rule
+  kind: module
+  support: adapted
+  notes: 'version=4.0.14; types: BooleanRuleBuilder, DoubleRuleBuilder, EnumRuleBuilder, FabricGameRuleTypeVisitor, GameRuleBuilder,
+    GameRuleEvents, IntegerRuleBuilder, ValueUpdate'
+- id: module.fabric-gametest-api-v1
+  category: test
+  fabric_module: fabric-gametest-api-v1
+  fabric_concept: Fabric API module fabric-gametest-api-v1 (3 API files, 2 public API types)
+  graft_api: graft::gametest
+  kind: module
+  support: partial
+  notes: 'version=4.0.41; types: CustomTestMethodInvoker, GameTest'
+- id: module.fabric-item-api-v1
+  category: registry
+  fabric_module: fabric-item-api-v1
+  fabric_concept: Fabric API module fabric-item-api-v1 (16 API files, 22 public API types)
+  graft_api: graft::item
+  kind: module
+  support: adapted
+  notes: 'version=14.8.5; types: AllowEnchanting, BlockTransformerEvents, BlockTransformerHelper, CustomDamageHandler, DefaultItemComponentEvents,
+    EnchantingContext, EnchantmentEvents, EnchantmentSource...'
+- id: module.fabric-key-mapping-api-v1
+  category: input
+  fabric_module: fabric-key-mapping-api-v1
+  fabric_concept: Fabric API module fabric-key-mapping-api-v1 (2 API files, 2 public API types)
+  graft_api: graft::key_mapping
+  kind: module
+  support: adapted
+  notes: 'version=2.1.3; types: KeyMappingContext, KeyMappingHelper'
+- id: module.fabric-lifecycle-events-v1
+  category: event
+  fabric_module: fabric-lifecycle-events-v1
+  fabric_concept: Fabric API module fabric-lifecycle-events-v1 (14 API files, 37 public API types)
+  graft_api: graft::lifecycle
+  kind: module
+  support: adapted
+  notes: 'version=4.1.13; types: AfterClientLevelChange, AfterSave, AllowLoad, BeforeSave, ClientBlockEntityEvents, ClientChunkEvents,
+    ClientEntityEvents, ClientLevelEvents...'
+- id: module.fabric-loot-api-v3
+  category: content
+  fabric_module: fabric-loot-api-v3
+  fabric_concept: Fabric API module fabric-loot-api-v3 (5 API files, 8 public API types)
+  graft_api: graft::loot
+  kind: module
+  support: adapted
+  notes: 'version=4.0.13; types: FabricLootPoolBuilder, FabricLootTableBuilder, Loaded, LootTableEvents, LootTableSource,
+    Modify, ModifyDrops, Replace'
+- id: module.fabric-menu-api-v1
+  category: menu
+  fabric_module: fabric-menu-api-v1
+  fabric_concept: Fabric API module fabric-menu-api-v1 (4 API files, 4 public API types)
+  graft_api: graft::menu
+  kind: module
+  support: adapted
+  notes: 'version=2.0.36; types: ExtendedFactory, ExtendedMenuProvider, ExtendedMenuType, FabricMenuProvider'
+- id: module.fabric-message-api-v1
+  category: chat
+  fabric_module: fabric-message-api-v1
+  fabric_concept: Fabric API module fabric-message-api-v1 (4 API files, 31 public API types)
+  graft_api: graft::message
+  kind: module
+  support: adapted
+  notes: 'version=7.1.4; types: AllowChat, AllowChatMessage, AllowCommand, AllowCommandMessage, AllowGame, AllowGameMessage,
+    AllowSubtitle, AllowTitle...'
+- id: module.fabric-mod-protocol-api-v1
+  category: protocol
+  fabric_module: fabric-mod-protocol-api-v1
+  fabric_concept: Fabric API module fabric-mod-protocol-api-v1 (5 API files, 4 public API types)
+  graft_api: graft::mod_protocol
+  kind: module
+  support: adapted
+  notes: 'version=1.0.4; types: ModProtocol, ModProtocolIds, ModProtocolRegistry, RemoteModVersionLookup'
+- id: module.fabric-model-loading-api-v1
+  category: render
+  fabric_module: fabric-model-loading-api-v1
+  fabric_concept: Fabric API module fabric-model-loading-api-v1 (16 API files, 23 public API types)
+  graft_api: graft::model_loading
+  kind: module
+  support: partial
+  notes: 'version=8.1.5; types: AfterBakeBlock, AfterBakeItem, BeforeBakeBlock, BeforeBakeItem, BlockStateResolver, CompositeBlockStateModel,
+    CustomUnbakedBlockStateModel, ExtraModelKey...'
+- id: module.fabric-networking-api-v1
+  category: networking
+  fabric_module: fabric-networking-api-v1
+  fabric_concept: Fabric API module fabric-networking-api-v1 (27 API files, 44 public API types)
+  graft_api: graft::networking
+  kind: module
+  support: adapted
+  notes: 'version=6.4.6; types: ClientConfigurationConnectionEvents, ClientConfigurationNetworking, ClientLoginConnectionEvents,
+    ClientLoginNetworking, ClientPlayConnectionEvents, ClientPlayNetworking, ClientboundConfigurationChannelEvents, ClientboundPlayChannelEvents...'
+- id: module.fabric-object-builder-api-v1
+  category: registry
+  fabric_module: fabric-object-builder-api-v1
+  fabric_concept: Fabric API module fabric-object-builder-api-v1 (10 API files, 14 public API types)
+  graft_api: graft::object_builder
+  kind: module
+  support: adapted
+  notes: 'version=24.1.18; types: BlockSetTypeBuilder, FabricBlockEntityType, FabricBlockEntityTypeBuilder, FabricDefaultAttributeRegistry,
+    FabricEntityDataRegistry, FabricEntityType, Factory, MinecartComparatorLogic...'
+- id: module.fabric-particles-v1
+  category: content
+  fabric_module: fabric-particles-v1
+  fabric_concept: Fabric API module fabric-particles-v1 (6 API files, 7 public API types)
+  graft_api: graft::particles
+  kind: module
+  support: adapted
+  notes: 'version=5.0.33; types: AllowTerrainParticleTint, FabricBlockParticleOption, FabricParticleTypes, FabricSpriteSet,
+    ParticleGroupRegistry, ParticleProviderRegistry, ParticleRenderEvents'
+- id: module.fabric-permission-api-v1
+  category: permission
+  fabric_module: fabric-permission-api-v1
+  fabric_concept: Fabric API module fabric-permission-api-v1 (7 API files, 8 public API types)
+  graft_api: graft::permission
+  kind: module
+  support: adapted
+  notes: 'version=1.0.13; types: MutablePermissionContext, OnRequest, PermissionContext, PermissionContextOwner, PermissionEvents,
+    PermissionNode, PermissionPredicates, PrepareOfflinePlayer'
+- id: module.fabric-recipe-api-v1
+  category: content
+  fabric_module: fabric-recipe-api-v1
+  fabric_concept: Fabric API module fabric-recipe-api-v1 (9 API files, 9 public API types)
+  graft_api: graft::recipe
+  kind: module
+  support: adapted
+  notes: 'version=10.0.17; types: ClientRecipeSynchronizedEvent, CustomIngredient, CustomIngredientSerializer, DefaultCustomIngredients,
+    FabricIngredient, FabricRecipeAccess, FabricRecipeManager, RecipeSynchronization...'
+- id: module.fabric-registry-sync-v0
+  category: registry
+  fabric_module: fabric-registry-sync-v0
+  fabric_concept: Fabric API module fabric-registry-sync-v0 (9 API files, 10 public API types)
+  graft_api: graft::registry_sync
+  kind: module
+  support: adapted
+  notes: 'version=8.0.10; types: DynamicRegistries, DynamicRegistrySetupCallback, DynamicRegistryView, FabricRegistry, FabricRegistryBuilder,
+    RegistryAttribute, RegistryAttributeHolder, RegistryEntryAddedCallback...'
+- id: module.fabric-renderer-api-v1
+  category: render
+  fabric_module: fabric-renderer-api-v1
+  fabric_concept: Fabric API module fabric-renderer-api-v1 (29 API files, 29 public API types)
+  graft_api: graft::renderer
+  kind: module
+  support: partial
+  notes: 'version=17.0.23; types: AltModelBlockRenderer, ChunkSectionLayerHelper, ExtendedBlockModelSubmit, ExtendedItemSubmit,
+    ExtraLightCoordsUtil, FabricBlockModelRenderState, FabricBlockStateModel, FabricBlockStateModelPart...'
+- id: module.fabric-renderer-indigo
+  category: render
+  fabric_module: fabric-renderer-indigo
+  fabric_concept: Fabric API module fabric-renderer-indigo (0 API files, 0 public API types)
+  graft_api: graft::renderer
+  kind: module
+  support: manual
+  notes: 'version=9.1.31; types: '
+- id: module.fabric-rendering-fluids-v1
+  category: render
+  fabric_module: fabric-rendering-fluids-v1
+  fabric_concept: Fabric API module fabric-rendering-fluids-v1 (3 API files, 4 public API types)
+  graft_api: graft::rendering_fluids
+  kind: module
+  support: adapted
+  notes: 'version=6.0.10; types: DefaultRenderer, FluidRenderHandler, FluidRendering, FluidRenderingRegistry'
+- id: module.fabric-rendering-v1
+  category: render
+  fabric_module: fabric-rendering-v1
+  fabric_concept: Fabric API module fabric-rendering-v1 (38 API files, 60 public API types)
+  graft_api: graft::rendering
+  kind: module
+  support: adapted
+  notes: 'version=27.3.5; types: AbstractLevelRenderContext, AdvancementRenderContext, AdvancementRenderer, AfterBlockOutlineExtraction,
+    AfterOpaqueTerrain, AfterRenderPass, AfterSolidFeatures, AfterTranslucentFeatures...'
+- id: module.fabric-resource-conditions-api-v1
+  category: resource
+  fabric_module: fabric-resource-conditions-api-v1
+  fabric_concept: Fabric API module fabric-resource-conditions-api-v1 (5 API files, 5 public API types)
+  graft_api: graft::resource_condition
+  kind: module
+  support: adapted
+  notes: 'version=6.2.3; types: Entry, FabricOverlayMetadataSection, ResourceCondition, ResourceConditionType, ResourceConditions'
+- id: module.fabric-resource-loader-v1
+  category: resource
+  fabric_module: fabric-resource-loader-v1
+  fabric_concept: Fabric API module fabric-resource-loader-v1 (9 API files, 10 public API types)
+  graft_api: graft::resource_loader
+  kind: module
+  support: adapted
+  notes: 'version=3.1.4; types: Client, DataResourceLoader, DataResourceStore, FabricResource, ModPackResources, PackActivationType,
+    ResourceLoader, ResourceReloaderKeys...'
+- id: module.fabric-screen-api-v1
+  category: gui
+  fabric_module: fabric-screen-api-v1
+  fabric_concept: Fabric API module fabric-screen-api-v1 (5 API files, 34 public API types)
+  graft_api: graft::screen
+  kind: module
+  support: adapted
+  notes: 'version=5.2.8; types: AfterBackground, AfterCharType, AfterExtract, AfterForeground, AfterInit, AfterKeyPress, AfterKeyRelease,
+    AfterMouseClick...'
+- id: module.fabric-serialization-api-v1
+  category: serialization
+  fabric_module: fabric-serialization-api-v1
+  fabric_concept: Fabric API module fabric-serialization-api-v1 (3 API files, 3 public API types)
+  graft_api: graft::serialization
+  kind: module
+  support: adapted
+  notes: 'version=2.0.10; types: FabricValueInput, FabricValueOutput, MoreCodecs'
+- id: module.fabric-sound-api-v1
+  category: audio
+  fabric_module: fabric-sound-api-v1
+  fabric_concept: Fabric API module fabric-sound-api-v1 (1 API files, 1 public API types)
+  graft_api: graft::sound
+  kind: module
+  support: adapted
+  notes: 'version=2.0.9; types: FabricSoundInstance'
+- id: module.fabric-tag-api-v1
+  category: tag
+  fabric_module: fabric-tag-api-v1
+  fabric_concept: Fabric API module fabric-tag-api-v1 (3 API files, 2 public API types)
+  graft_api: graft::tag
+  kind: module
+  support: adapted
+  notes: 'version=2.1.15; types: ClientTags, FabricTagFile'
+- id: module.fabric-transfer-api-v1
+  category: transfer
+  fabric_module: fabric-transfer-api-v1
+  fabric_concept: Fabric API module fabric-transfer-api-v1 (40 API files, 40 public API types)
+  graft_api: graft::transfer
+  kind: module
+  support: adapted
+  notes: 'version=8.0.31; types: BlankVariantView, CauldronFluidContent, CombinedItemApiProvider, CombinedSlottedStorage,
+    CombinedStorage, ContainerItemContext, ContainerStorage, EmptyItemFluidStorage...'
+- id: module.fabric-transitive-access-wideners-v1
+  category: build
+  fabric_module: fabric-transitive-access-wideners-v1
+  fabric_concept: Fabric API module fabric-transitive-access-wideners-v1 (0 API files, 0 public API types)
+  graft_api: graft::api_base
+  kind: module
+  support: manual
+  notes: 'version=8.1.19; types: '
+- id: module.fabric-resource-loader-v0
+  category: resource
+  fabric_module: fabric-resource-loader-v0
+  fabric_concept: Fabric API module fabric-resource-loader-v0 (8 API files, 7 public API types)
+  graft_api: graft::resource_loader
+  kind: module
+  support: adapted
+  notes: 'version=3.3.31; types: IdentifiableResourceReloadListener, ModResourcePack, ResourceManagerHelper, ResourcePackActivationType,
+    ResourceReloadListenerKeys, SimpleResourceReloadListener, SimpleSynchronousResourceReloadListener'
+- id: core.api_base
+  category: core
+  fabric_module: fabric-api-base
+  fabric_symbols:
+  - net.fabricmc.fabric.api.event.Event
+  - net.fabricmc.fabric.api.event.EventFactory
+  graft_api: graft::api_base
+  kind: module
+  support: direct
+  notes: ABI v2 single dispatcher + module presence table; EventFactory maps to graft::event::subscribe.
+- id: event.lifecycle
+  category: event
+  fabric_module: fabric-lifecycle-events-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
+  - net.fabricmc.fabric.api.event.lifecycle.v1.ClientTickEvents
+  graft_api: graft::lifecycle
+  kind: event
+  support: adapted
+  notes: server/client tick, world load/unload, player join/leave, resource/data reload aliases.
+- id: event.entity
+  category: entity
+  fabric_module: fabric-entity-events-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents
+  - net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents
+  graft_api: graft::entity_events
+  kind: event
+  support: adapted
+  notes: load/unload/damage/death/respawn/copy; damage/teleport host calls.
+- id: event.interaction
+  category: event
+  fabric_module: fabric-events-interaction-v0
+  fabric_symbols:
+  - net.fabricmc.fabric.api.event.player.UseBlockCallback
+  - net.fabricmc.fabric.api.event.player.AttackEntityCallback
+  graft_api: graft::interaction
+  kind: event
+  support: adapted
+  notes: use/attack/break interaction events; break_block host call.
+- id: networking.channel
+  category: networking
+  fabric_module: fabric-networking-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry
+  - net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking
+  graft_api: graft::networking::ChannelBuilder
+  kind: registry
+  support: adapted
+  notes: channel registration (C2S/S2C/both), versioning, payload send/receive events.
+- id: networking.payload_registry
+  category: networking
+  fabric_module: fabric-networking-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry
+  graft_api: graft::networking::PayloadTypeRegistry
+  kind: function
+  support: adapted
+  notes: clientbound/serverbound play/common/configuration payload registration aliases.
+- id: networking.global_receiver
+  category: networking
+  fabric_module: fabric-networking-api-v1
+  fabric_symbols:
+  - ClientPlayNetworking.registerGlobalReceiver
+  - ServerPlayNetworking.registerGlobalReceiver
+  graft_api: graft::networking::register_global_receiver_client
+  kind: function
+  support: adapted
+  notes: global client/server receiver registration via network event subscription.
+- id: command.register
+  category: command
+  fabric_module: fabric-command-api-v2
+  fabric_symbols:
+  - net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
+  graft_api: graft::command::CommandBuilder
+  kind: registry
+  support: adapted
+  notes: permission level + arg count descriptor; dispatch up to 4 integer args.
+- id: tag.register
+  category: tag
+  fabric_module: fabric-tag-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.tag.v1.TagKey
+  - net.fabricmc.fabric.api.tag.v1.TagRegistration
+  graft_api: graft::tag::TagKey
+  kind: registry
+  support: adapted
+  notes: typed tags for block/item/entity/fluid/biome; host tag containment query.
+- id: convention_tags.v2
+  category: tag
+  fabric_module: fabric-convention-tags-v2
+  fabric_symbols:
+  - net.fabricmc.fabric.api.tag.convention.v2.ConventionalBlockTags
+  - net.fabricmc.fabric.api.tag.convention.v2.ConventionalItemTags
+  graft_api: graft::convention_tags
+  kind: function
+  support: adapted
+  notes: 'common c: tag constructors (ores, ingots, player_workstations, etc.).'
+- id: game_rule.register
+  category: data
+  fabric_module: fabric-game-rule-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.gamerule.v1.GameRuleBuilder
+  - net.fabricmc.fabric.api.gamerule.v1.GameRuleEvents
+  graft_api: graft::game_rule
+  kind: registry
+  support: adapted
+  notes: typed bool/int rule registration, get/set, update event.
+- id: permission.check
+  category: permission
+  fabric_module: fabric-permission-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.permission.v1.PermissionNode
+  - net.fabricmc.fabric.api.permission.v1.PermissionPredicates
+  graft_api: graft::permission
+  kind: function
+  support: adapted
+  notes: permission node registration and player check; host check event.
+- id: data_attachment.register
+  category: data
+  fabric_module: fabric-data-attachment-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry
+  - net.fabricmc.fabric.api.attachment.v1.AttachmentType
+  graft_api: graft::data_attachment::AttachmentBuilder
+  kind: registry
+  support: adapted
+  notes: world/entity/global/block-entity targets, defaults, sync flags, get/set.
+- id: module.protocol
+  category: protocol
+  fabric_module: fabric-mod-protocol-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.modprotocol.v1.ModProtocol
+  graft_api: graft::mod_protocol
+  kind: function
+  support: adapted
+  notes: protocol version + required flag registration and negotiation query.
+- id: registry.sync
+  category: registry
+  fabric_module: fabric-registry-sync-v0
+  fabric_symbols:
+  - net.fabricmc.fabric.api.registry.FabricRegistryBuilder
+  - net.fabricmc.fabric.api.event.registry.RegistryAttribute
+  graft_api: graft::registry_sync
+  kind: registry
+  support: adapted
+  notes: dynamic registry entry metadata and presence queries.
+- id: resource_loader.listener
+  category: resource
+  fabric_module: fabric-resource-loader-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.resource.ResourceLoader
+  - net.fabricmc.fabric.api.resource.ResourceReloaderKeys
+  graft_api: graft::resource_loader
+  kind: function
+  support: adapted
+  notes: reload listener metadata, reload request and resource reload event.
+- id: resource_condition.register
+  category: resource
+  fabric_module: fabric-resource-conditions-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.resource.conditions.v1.ResourceConditions
+  graft_api: graft::resource_condition::ConditionBuilder
+  kind: registry
+  support: adapted
+  notes: named resource condition metadata for recipes/loot/advancements.
+- id: creative_tab.register
+  category: gui
+  fabric_module: fabric-creative-tab-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup
+  - net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents
+  graft_api: graft::creative_tab
+  kind: registry
+  support: adapted
+  notes: creative tab builder, add_item, build event.
+- id: menu.register
+  category: menu
+  fabric_module: fabric-menu-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.screenhandler.v1.ExtendedMenuProvider
+  graft_api: graft::menu::MenuBuilder
+  kind: registry
+  support: adapted
+  notes: menu registration metadata and menu open host call.
+- id: advancement.register
+  category: content
+  fabric_module: fabric-advancement-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.advancement.v1.AdvancementEvents
+  - net.fabricmc.fabric.api.advancement.v1.AdvancementHolderProvider
+  graft_api: graft::advancement::AdvancementBuilder
+  kind: registry
+  support: adapted
+  notes: advancement builder (parent/title/frame) and player award host call.
+- id: loot.modify
+  category: content
+  fabric_module: fabric-loot-api-v3
+  fabric_symbols:
+  - net.fabricmc.fabric.api.loot.v3.LootTableEvents
+  - net.fabricmc.fabric.api.loot.v3.LootTableSource
+  graft_api: graft::loot::LootTableModifier
+  kind: event
+  support: adapted
+  notes: loot table modifier descriptor and modify event.
+- id: recipe.register
+  category: content
+  fabric_module: fabric-recipe-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.recipe.v1.ingredient.CustomIngredient
+  - net.fabricmc.fabric.api.recipe.v1.sync.RecipeSynchronization
+  graft_api: graft::recipe::RecipeBuilder
+  kind: registry
+  support: adapted
+  notes: recipe output/input/category descriptor and sync event.
+- id: particles.spawn
+  category: content
+  fabric_module: fabric-particles-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.particle.v1.FabricParticleTypes
+  graft_api: graft::particles
+  kind: function
+  support: adapted
+  notes: particle type registration and spawn host call.
+- id: item.tooltip
+  category: registry
+  fabric_module: fabric-item-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.item.v1.ItemComponentTooltipProviderRegistry
+  - net.fabricmc.fabric.api.item.v1.DefaultItemComponentEvents
+  graft_api: graft::item
+  kind: event
+  support: adapted
+  notes: item component/tooltip provider registration and tooltip event.
+- id: block_getter.access
+  category: world
+  fabric_module: fabric-block-getter-api-v2
+  fabric_symbols:
+  - net.fabricmc.fabric.api.blockgetter.v2.FabricBlockGetter
+  graft_api: graft::block_getter::BlockGetter
+  kind: function
+  support: adapted
+  notes: get_block/set_block via WorldRef and host calls.
+- id: biome.modify
+  category: worldgen
+  fabric_module: fabric-biome-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.biome.v1.BiomeModifications
+  - net.fabricmc.fabric.api.biome.v1.BiomeModificationContext
+  graft_api: graft::biome::BiomeModificationBuilder
+  kind: registry
+  support: partial
+  notes: biome modification descriptor only; real worldgen hooks pending Horizon slot verification.
+- id: dimensions.effects
+  category: worldgen
+  fabric_module: fabric-dimensions-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.dimension.v1.FabricDimensions
+  - net.fabricmc.fabric.api.dimension.v1.DimensionEvents
+  graft_api: graft::dimensions
+  kind: registry
+  support: partial
+  notes: dimension effect metadata; teleport/worldgen semantics require Horizon bridge.
+- id: object_builder.attribute
+  category: registry
+  fabric_module: fabric-object-builder-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry
+  - net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder
+  graft_api: graft::object_builder
+  kind: registry
+  support: adapted
+  notes: block entity type and entity attribute registration descriptors.
+- id: content_registries.flammable
+  category: content
+  fabric_module: fabric-content-registries-v0
+  fabric_symbols:
+  - net.fabricmc.fabric.api.registry.FlammableBlockRegistry
+  - net.fabricmc.fabric.api.registry.CompostingChanceRegistry
+  - net.fabricmc.fabric.api.registry.FuelRegistry
+  graft_api: graft::content_registries
+  kind: registry
+  support: adapted
+  notes: flammable/compostable/fuel/villager/oxidizable registries.
+- id: lookup.api
+  category: registry
+  fabric_module: fabric-api-lookup-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.lookup.v1.block.BlockApiLookup
+  - net.fabricmc.fabric.api.lookup.v1.entity.EntityApiLookup
+  graft_api: graft::lookup::ApiLookup
+  kind: function
+  support: adapted
+  notes: block/entity/item/fluid/energy lookup query facade.
+- id: transfer.storage
+  category: transfer
+  fabric_module: fabric-transfer-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.transfer.v1.storage.Storage
+  - net.fabricmc.fabric.api.transfer.v1.item.ItemStorage
+  - net.fabricmc.fabric.api.transfer.v1.fluid.FluidStorage
+  graft_api: graft::transfer::Storage
+  kind: module
+  support: adapted
+  notes: no_std Storage traits + single item/fluid storage implementations.
+- id: serialization.value
+  category: serialization
+  fabric_module: fabric-serialization-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.serialization.v1.ValueInput
+  - net.fabricmc.fabric.api.serialization.v1.ValueOutput
+  graft_api: graft::serialization::Value
+  kind: type
+  support: adapted
+  notes: fixed-capacity value and little-endian encode/decode helpers.
+- id: crash_report.info
+  category: debug
+  fabric_module: fabric-crash-report-info-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.crashreportinfo.v1.SystemReportMixin
+  graft_api: graft::crash_report::add_info
+  kind: function
+  support: adapted
+  notes: additional crash report info entries.
+- id: debug.entries
+  category: debug
+  fabric_module: fabric-debug-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.debug.v1.DebugValueFactory
+  graft_api: graft::debug_api
+  kind: function
+  support: adapted
+  notes: debug entry registration + F3 overlay text.
+- id: hud.registry
+  category: render
+  fabric_module: fabric-rendering-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.client.rendering.v1.HudElementRegistry
+  - net.fabricmc.fabric.api.client.rendering.v1.HudElement
+  graft_api: graft::rendering::hud
+  kind: registry
+  support: adapted
+  notes: HUD element builder (order/anchor/flags) and HudRender event.
+- id: screen.events
+  category: gui
+  fabric_module: fabric-screen-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
+  - net.fabricmc.fabric.api.client.screen.v1.Screens
+  graft_api: graft::screen
+  kind: module
+  support: adapted
+  notes: screen builder/open and open/close/render/key/mouse events.
+- id: render.entity_registry
+  category: render
+  fabric_module: fabric-rendering-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry
+  - net.fabricmc.fabric.api.client.rendering.v1.BlockEntityRendererRegistry
+  graft_api: graft::rendering::entity
+  kind: registry
+  support: adapted
+  notes: entity/block-entity renderer registration metadata.
+- id: render.fluid_handler
+  category: render
+  fabric_module: fabric-rendering-fluids-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.client.render.fluid.v1.FluidRenderHandlerRegistry
+  graft_api: graft::rendering_fluids::register_handler
+  kind: registry
+  support: adapted
+  notes: fluid render handler descriptor (tint/flags); mesh rendering pending.
+- id: render.model_loading
+  category: render
+  fabric_module: fabric-model-loading-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.client.model.loading.v1.ModelModifier
+  - net.fabricmc.fabric.api.client.model.loading.v1.ModelLoadingPlugin
+  graft_api: graft::model_loading
+  kind: registry
+  support: partial
+  notes: model modifier/layer metadata; real model baking pending Horizon renderer bridge.
+- id: render.custom_renderer
+  category: render
+  fabric_module: fabric-renderer-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.client.renderer.v1.Renderer
+  - net.fabricmc.fabric.api.client.renderer.v1.mesh.MutableMesh
+  graft_api: graft::renderer
+  kind: module
+  support: partial
+  notes: renderer registration + MeshView/MutableMesh metadata; custom vertex pipeline manual.
+- id: test.gametest
+  category: test
+  fabric_module: fabric-gametest-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.gametest.v1.FabricGameTest
+  graft_api: graft::gametest
+  kind: registry
+  support: partial
+  notes: gametest registration metadata only; runner requires Horizon test harness.
+- id: test.client_gametest
+  category: test
+  fabric_module: fabric-client-gametest-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest
+  graft_api: graft::client_gametest
+  kind: registry
+  support: partial
+  notes: client gametest metadata only.
+- id: build.data_generation
+  category: build
+  fabric_module: fabric-data-generation-api-v1
+  fabric_symbols:
+  - net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint
+  graft_api: graft::data_generation
+  kind: module
+  support: partial
+  notes: build-time provider metadata; generator CLI not yet implemented.
+
+# ---------------------------------------------------------------------------
+# Simulation / AI-fish essentials: vanilla Minecraft entity & world APIs
+# (not Fabric API modules, but required by Fabric mods that simulate mobs).
+# ---------------------------------------------------------------------------
+- id: entity.spawn
+  category: entity
+  fabric_symbols:
+  - net.minecraft.world.ServerWorld.spawnEntity
+  - net.minecraft.entity.EntityType.spawn
+  - net.minecraft.world.World.spawnEntity
+  graft_api: graft::world::WorldExt::spawnEntity
+  kind: function
+  support: adapted
+  notes: '世界句柄 + Ident 实体 id + 坐标 -> EntityRef；示例：world.spawnEntity(Ident::new("minecraft", "tropical_fish"), x, y, z)'
+- id: entity.motion
+  category: entity
+  fabric_symbols:
+  - net.minecraft.entity.Entity.getPos
+  - net.minecraft.entity.Entity.getX
+  - net.minecraft.entity.Entity.getY
+  - net.minecraft.entity.Entity.getZ
+  - net.minecraft.entity.Entity.getVelocity
+  - net.minecraft.entity.Entity.getYaw
+  - net.minecraft.entity.Entity.getPitch
+  - net.minecraft.entity.Entity.getWidth
+  graft_api: graft::entity::EntityExt::motion
+  kind: function
+  support: adapted
+  notes: 一次主机调用返回位置、速度、朝向、半宽、生命与状态 flags；也可用 getPosition/getDeltaMovement/getRotation/getHalfWidth
+- id: entity.velocity
+  category: entity
+  fabric_symbols:
+  - net.minecraft.entity.Entity.setVelocity
+  - net.minecraft.entity.Entity.setDeltaMovement
+  - net.minecraft.entity.Entity.addVelocity
+  graft_api: graft::entity::EntityExt::setDeltaMovement
+  kind: function
+  support: adapted
+  notes: 'setDeltaMovement([vx,vy,vz]) / addDeltaMovement(delta)；非有限值返回 InvalidArgument；陆地随机扑腾可用 addDeltaMovement([0, y, 0])'
+- id: entity.rotation
+  category: entity
+  fabric_symbols:
+  - net.minecraft.entity.Entity.setRotation
+  - net.minecraft.entity.Entity.setYaw
+  - net.minecraft.entity.Entity.setPitch
+  graft_api: graft::entity::EntityExt::setRotation
+  kind: function
+  support: adapted
+- id: entity.teleport
+  category: entity
+  fabric_symbols:
+  - net.minecraft.entity.Entity.requestTeleport
+  - net.minecraft.entity.Entity.teleportTo
+  - net.minecraft.entity.Entity.refreshPositionAndAngles
+  graft_api: graft::entity::EntityExt::teleportTo
+  kind: function
+  support: adapted
+  notes: teleportTo([x,y,z]) / moveTo([x,y,z])；越界硬兜底夹回时使用
+- id: entity.discard
+  category: entity
+  fabric_symbols:
+  - net.minecraft.entity.Entity.discard
+  - net.minecraft.entity.Entity.remove
+  graft_api: graft::entity::EntityExt::discard
+  kind: function
+  support: adapted
+  notes: 移除实体且不产生掉落；随后句柄失效，motion 返回 NotFound，isAlive 返回 false
+- id: entity.state_query
+  category: entity
+  fabric_symbols:
+  - net.minecraft.entity.Entity.isAlive
+  - net.minecraft.entity.Entity.isOnGround
+  - net.minecraft.entity.Entity.isTouchingWater
+  - net.minecraft.entity.Entity.isSubmergedInWater
+  - net.minecraft.entity.Entity.getType
+  - net.minecraft.entity.Entity.getHealth
+  graft_api: graft::entity::EntityExt::isAlive
+  kind: function
+  support: adapted
+  notes: isAlive / isOnGround / isInWater / getType / getHealth；状态来自 EntityMotionInfo.flags
+- id: entity.damage
+  category: entity
+  fabric_symbols:
+  - net.minecraft.entity.Entity.damage
+  - net.minecraft.entity.LivingEntity.damage
+  graft_api: graft::entity::EntityExt::damage
+  kind: function
+  support: adapted
+  notes: 走标准伤害管线；source 为 damage type id（如 minecraft:generic）；生命归零后 isAlive 为 false
+- id: world.world_border
+  category: world
+  fabric_symbols:
+  - net.minecraft.world.World.getWorldBorder
+  - net.minecraft.world.border.WorldBorder.getCenterX
+  - net.minecraft.world.border.WorldBorder.getCenterZ
+  - net.minecraft.world.border.WorldBorder.getSize
+  - net.minecraft.world.border.WorldBorder.getMinX
+  - net.minecraft.world.border.WorldBorder.getMinZ
+  - net.minecraft.world.border.WorldBorder.getMaxX
+  - net.minecraft.world.border.WorldBorder.getMaxZ
+  - net.minecraft.world.border.WorldBorder.contains
+  graft_api: graft::world::WorldExt::getWorldBorder
+  kind: function
+  support: adapted
+  notes: 返回 graft::world::WorldBorder；getBounds() 为 [minX,minZ,maxX,maxZ]，distanceTo(x,z) 内部为正/外部为负，clamp(x,z,margin) 用于鱼目标夹取；底层对应 Horizon level_world_border
+- id: world.block_state
+  category: world
+  fabric_symbols:
+  - net.minecraft.world.BlockView.getBlockState
+  - net.minecraft.block.BlockState.isOf
+  - net.minecraft.block.BlockState.isAir
+  - net.minecraft.block.BlockState.isLiquid
+  - net.minecraft.block.BlockState.getFluidState
+  graft_api: graft::world::WorldExt::getBlockState
+  kind: function
+  support: adapted
+  notes: '返回 BlockStateInfo { block, flags }；配合 BlockStateExt::isWater/isLiquid/isAir/isSolid；也提供 block_getter::getBlockState；flags 见 BlockStateFlags'
+inventory: fabric-api-inventory.yaml

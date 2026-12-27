@@ -63,6 +63,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "graft-abi"
+version = "0.1.0"
+
+[[package]]
+name = "graft-api"
+version = "0.1.0"
+dependencies = [
+ "graft-abi",
+ "graft-mock-host",
+]
+
+[[package]]
 name = "graft-launcher"
 version = "0.1.0"
 dependencies = [
@@ -70,6 +82,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "graft-mock-host"
+version = "0.1.0"
+dependencies = [
+ "graft-abi",
 ]
 
 [[package]]

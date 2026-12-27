@@ -1,0 +1,16 @@
+[package]
+name = "graft-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Graft Fabric-shaped Rust mod API (no_std) built on the stable graft-abi boundary."
+
+[lib]
+name = "graft"
+path = "src/lib.rs"
+
+[dependencies]
+graft-abi = { path = "../graft-abi" }
+
+[dev-dependencies]
+graft-mock-host = { path = "../graft-mock-host" }

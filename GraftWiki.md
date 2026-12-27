@@ -83,7 +83,7 @@ Graft 对外统一采用**类风格 + 驼峰命名**：
 - 对外 facade 模块可以统一 `#![allow(non_snake_case)]`；
 - `graft_abi` 的 `HostOp`、`HostCall`、`graft_*` C 符号、`RelinkSlot`、代码生成符号都是内部实现，不向模组作者暴露。
 
-> 注意：当前 `crates/graft-api` 的实装代码仍大量使用模块 + `snake_case` 函数名。本文第 7 节的可编译示例使用**当前实装函数名**；第 8、9 节中出现的 `EntityRef::setDeltaMovement`、`WorldBorder::getBounds` 等属于下一版 camelCase facade 的规划命名，已在相应位置标注“规划”。
+> 注意：`graft-api` 早期模块仍保留 `snake_case` 兼容入口；实体运动、世界边界、方块状态、实体生成等模拟类 API 已按上面的类风格 + camelCase 实装（方法加 `#[allow(non_snake_case)]`）。第 8 节的 `graft::Mixin` 和 `Goal` 调度器仍属路线 B 规划，见对应标注。
 
 ---
 
@@ -697,11 +697,25 @@ if let Ok(w) = world::current() {
 | `PlayerExt::info(self) -> Result<PlayerInfo, GraftStatus>` | 玩家快照：名字、模式、生命、坐标 |
 | `PlayerExt::set_health(self, f32)` | 白名单修改生命值，谨慎使用 |
 | `PlayerExt::set_game_mode(self, GameMode)` | 修改游戏模式 |
-| `entity::EntityExt::info(self) -> Result<EntityInfo, GraftStatus>` | 实体快照 |
+| `entity::EntityExt::info(self) -> Result<EntityInfo, GraftStatus>` | 实体快照（类型、名字、生命、坐标、状态 flags） |
+| `entity::EntityExt::motion(self) -> Result<EntityMotionInfo, GraftStatus>` | 位置、速度、yaw/pitch、半宽、生命、状态 flags |
+| `EntityExt::getPosition() / getDeltaMovement() / getRotation() / getHalfWidth()` | 读取位置、速度、朝向、碰撞半宽 |
+| `EntityExt::setDeltaMovement([vx,vy,vz]) / addDeltaMovement(delta)` | 设置/累加速度，用于游动、扑腾跳起 |
+| `EntityExt::setRotation(yaw, pitch)` | 设置朝向 |
+| `EntityExt::teleportTo([x,y,z]) / moveTo([x,y,z])` | 传送/硬夹回位置 |
+| `EntityExt::discard()` | 移除实体（无掉落），句柄失效 |
+| `EntityExt::isAlive() / isOnGround() / isInWater() / getType() / getHealth()` | 状态查询 |
+| `EntityExt::damage(amount, source)` | 造成伤害（死亡后 `isAlive()` 为 false） |
 | `world::current() -> Result<WorldRef, GraftStatus>` | 当前世界句柄 |
 | `world::WorldExt::info(self) -> Result<WorldInfo, GraftStatus>` | 世界快照：维度、时间 |
-| `block_getter::get_block(world, x, y, z)` | 读取方块 id |
+| `world::WorldExt::getWorldBorder() -> Result<WorldBorder, GraftStatus>` | 世界边界：`getBounds()`、`contains(x,z)`、`distanceTo(x,z)`、`clamp(x,z,margin)` |
+| `world::WorldExt::spawnEntity(Ident, x, y, z) -> Result<EntityRef, GraftStatus>` | 生成实体，例如 `Ident::new("minecraft", "tropical_fish")` |
+| `world::WorldExt::getBlockState(x,y,z) -> Result<BlockStateInfo, GraftStatus>` | 方块 id + 状态 flags；用 `BlockStateExt::isWater/isLiquid/isAir/isSolid` 判断 |
+| `block_getter::get_block(world, x, y, z)` | 读取方块 id（兼容入口） |
+| `block_getter::getBlockState(world, x, y, z)` | 读取方块 id + flags（camelCase） |
 | `block_getter::set_block(world, x, y, z, block)` | 写方块 id |
+
+> 这些扩展对应 ABI v2 新增的 `HostOp::EntitySpawn/EntityMotionGet/EntitySetVelocity/EntityAddVelocity/EntitySetRotation/EntityRemove/WorldBorderGet`。当前 mock host 已实现并可单测；真实 Horizon bridge 需要在 Windows 基线把 `level_spawn_entity`、`entity_velocity`、`entity_set_velocity`、`entity_set_rotation`、`entity_discard`、`level_world_border`、`getBlockState` 接到这些 `HostOp` 上。
 
 ### 7.3 聊天与 F3 调试
 
@@ -1152,77 +1166,82 @@ Fabric/Minecraft 中实体移动由 `Entity`/`Mob` 本体完成，Fabric API 不
 4. 每 tick 硬兜底：位置越界就夹回；夹回点确认是水，否则搜索最近水域/回出生点；
 5. 边界收缩时监听边界变化事件，重新 clamp；鱼不会像玩家一样被边界伤害自动清理。
 
-#### 9.3.2 Graft 规划 API 写法
+#### 9.3.2 Graft 当前已实装的写法
 
-> 下面的 `EntityRef::getPosition`、`getDeltaMovement`、`setDeltaMovement`、`WorldBorder::getBounds` 等是路线 B 后的 camelCase facade 规划命名；当前 `graft-api` 还没有完整 movement/world_border 模块。当前 Horizon 宿主已有对应底层接口：`entity_position`、`entity_velocity`、`entity_set_velocity`、`entity_move_self`、`mob_move_to`、`level_world_border`。
+> 下面使用当前 `crates/graft-api` 已实装的 camelCase API：`world.getWorldBorder()`、`EntityRef::getPosition/getDeltaMovement/setDeltaMovement/teleportTo/getHalfWidth/isAlive`、`world.spawnEntity`、`world.getBlockState`。Horizon 侧对应底层接口是 `level_spawn_entity`、`entity_velocity`、`entity_set_velocity`、`entity_set_rotation`、`entity_discard`、`level_world_border` 与方块状态查询。
 
 ```rust
-use graft::{EntityRef, Flow, Goal, GoalContext, GoalFlags, MobRef, WorldBorder};
+use graft::entity::EntityExt;
+use graft::world::{BlockStateExt, WorldExt};
+use graft::{world, EntityRef, GraftStatus, Ident, WorldRef};
 
-struct FishBorderGoal;
+/// 每 tick 调用：边界夹取 + 向内转向 + 陆地扑腾。
+fn tickFish(fish: EntityRef, world: WorldRef, flopGene: bool) -> Result<(), GraftStatus> {
+    let border = world.getWorldBorder()?;
+    let pos = fish.getPosition()?;
+    let margin = fish.getHalfWidth()? as f64 + 0.75;
 
-impl Goal for FishBorderGoal {
-    fn flags(&self) -> GoalFlags {
-        GoalFlags::MOVE | GoalFlags::LOOK
+    // 1) 目标/位置硬夹回安全矩形（留出半宽 + 0.75 格）
+    let [x, z] = border.clamp(pos[0], pos[2], margin);
+    if x != pos[0] || z != pos[2] {
+        fish.teleportTo([x, pos[1], z])?;
     }
 
-    fn canUse(&mut self, _cx: &mut GoalContext<'_>) -> bool {
-        true
-    }
+    // 2) 靠近边界时去掉向外速度，保留切向速度
+    let mut v = fish.getDeltaMovement()?;
+    if pos[0] > border.maxX - margin - 1.5 && v[0] > 0.0 { v[0] = 0.0; }
+    if pos[0] < border.minX + margin + 1.5 && v[0] < 0.0 { v[0] = 0.0; }
+    if pos[2] > border.maxZ - margin - 1.5 && v[2] > 0.0 { v[2] = 0.0; }
+    if pos[2] < border.minZ + margin + 1.5 && v[2] < 0.0 { v[2] = 0.0; }
 
-    fn tick(&mut self, cx: &mut GoalContext<'_>) {
-        let mob: MobRef = cx.getMob();
-        let entity: EntityRef = mob.getEntity();
-        let Some(pos) = entity.getPosition() else { return };
-        let Some(bounds) = WorldBorder::getBounds(entity.getLevel()) else { return };
-
-        let margin = entity.getHalfWidth() + 0.75;
-        let (x0, x1) = (bounds.minX + margin, bounds.maxX - margin);
-        let (z0, z1) = (bounds.minZ + margin, bounds.maxZ - margin);
-        if x0 >= x1 || z0 >= z1 {
-            // 边界比鱼还窄：回中心或回收，不要死循环
-            return;
+    // 3) 鱼上岸：有扑腾基因就跳一下；没有也要随机跳，避免困在出生点
+    let block = world.getBlockState(pos[0] as i32, pos[1] as i32, pos[2] as i32)?;
+    if !block.isWater() && fish.isOnGround() {
+        if flopGene || randomChanceOneIn(20) {
+            fish.addDeltaMovement([0.0, 0.45, 0.0])?;
         }
-
-        // 假设原本的游动目标为 wanted（来自随机游动/追目标）
-        let wanted = cx.getWantedTarget();
-        let target = [
-            wanted[0].clamp(x0, x1),
-            wanted[1],
-            wanted[2].clamp(z0, z1),
-        ];
-
-        // 靠近边界时把向外的速度分量去掉，保留切向
-        if let Some(v) = entity.getDeltaMovement() {
-            let vx = if pos[0] > x1 - 1.5 && v[0] > 0.0 { 0.0 } else { v[0] };
-            let vz = if pos[2] > z1 - 1.5 && v[2] > 0.0 { 0.0 } else { v[2] };
-            entity.setDeltaMovement([vx, v[1], vz]);
-        }
-
-        cx.lookAt(target);
-        cx.moveTo(target, 1.0);
     }
+    fish.setDeltaMovement(v)?;
+
+    // 4) 死亡检测：死亡后由模组把记忆交给同批离边界最近的存活鱼
+    if !fish.isAlive() {
+        return Ok(());
+    }
+    let _distanceToBorder = border.distanceTo(pos[0], pos[2]); // 内部为正，外部为负
+    Ok(())
+}
+
+// 投放：每次从固定投放点生成固定数量、初始记忆相同的热带鱼
+fn releaseSchool(world: WorldRef, count: usize) -> Result<(), GraftStatus> {
+    let mut i = 0usize;
+    while i < count {
+        let fish = world.spawnEntity(
+            Ident::new("minecraft", "tropical_fish"),
+            0.5,
+            64.0,
+            0.5,
+        )?;
+        // 把同一份初始记忆（方向基因、已探索集合）绑定到 fish
+        let _ = fish;
+        i += 1;
+    }
+    Ok(())
+}
+
+// 判断新区域是否可通行：未探索区域一律按水处理，鱼周围 10x10 标记为已探索
+fn isWaterForFish(world: WorldRef, explored: &impl Fn(i32, i32) -> bool, x: i32, y: i32, z: i32)
+    -> Result<bool, GraftStatus>
+{
+    if !explored(x, z) {
+        return Ok(true);
+    }
+    Ok(world.getBlockState(x, y, z)?.isWater())
 }
 ```
 
-规划中的 `Mixin` 形式也可以直接拦截 `Entity.move` 做全局兜底：
+选择“保留哪条鱼记忆”时直接用 `border.distanceTo(x, z)` 比较即可：所有存活鱼都在边界内时数值越小越靠近边界；越界鱼会得到负数，仍比内部鱼更靠外。
 
-```rust
-#[graft::Mixin(
-    target = "horizon_client::mobs::living::LivingEntity::move",
-    at = "Head",
-    cancellable = true
-)]
-fn onMove(ctx: &mut EntityMoveContext) -> Flow {
-    let e = ctx.getEntity();
-    if e.isAiFish() && e.wouldCrossWorldBorder(ctx.getDelta()) {
-        ctx.setDelta(e.clampDeltaToWorldBorder(ctx.getDelta()));
-    }
-    Flow::Continue
-}
-```
-
-> 注意：目前这些 `graft::Mixin`、`EntityRef::setDeltaMovement`、`WorldBorder::getBounds`、`Goal` 类封装是路线 B 的目标 API；当前仓库可直接使用的是 `graft::*` 的 `client.tick.pre` 模板，以及对 Horizon 原生 `mod_api` 的调用。不要把规划 API 当作已存在。
+路线 B 的 Mixin 方案（规划中）可以把上面的兜底挪到 `Entity.move` 的统一拦截点；在 Mixin 落地前，用 `event::on_server_tick_end` / `on_client_tick_end` 每 tick 调用 `tickFish` 就足够覆盖 AI 鱼的移动。
 
 ---
 

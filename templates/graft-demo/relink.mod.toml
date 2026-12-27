@@ -1,0 +1,14 @@
+id = "graft_demo"
+name = "Graft API Demo"
+version = "0.1.0"
+description = "Graft template mod using the Fabric-shaped graft-api facade."
+side = "client"
+
+[[export]]
+symbol = "graft_demo_on_tick"
+signature = "extern \"C\" fn() -> u32"
+
+[[hook]]
+site = "client.tick.pre"
+symbol = "graft_demo_on_tick"
+priority = 0
