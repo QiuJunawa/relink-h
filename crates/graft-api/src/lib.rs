@@ -46,6 +46,10 @@ pub use graft_abi::{
     GRAFT_ABI_VERSION, IDENT_NAMESPACE_MAX, IDENT_PATH_MAX, NETWORK_PAYLOAD_MAX, SHORT_NAME_MAX,
 };
 
+#[allow(non_snake_case)]
+#[path = "java_compat.rs"]
+pub mod java;
+
 mod fabric_core;
 mod fabric_content;
 mod fabric_client;

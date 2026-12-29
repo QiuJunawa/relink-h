@@ -265,7 +265,7 @@ entries:
 - Horizon 真实 bridge 尚未实现 `graft_*` 宿主函数；需要在 Windows 基线工程里把 `relink-bridge` 的 Horizon API 接到这些符号（或由新 bridge 模块导出）。当前 mock host 只验证 ABI、构建链路与接口形态，不代表游戏内能力已经存在。
 - 方块/物品/实体类型/群系/维度/村民职业/GUI/着色器的注册目前是 API 形状 + ABI 描述符 + mock 接受；真实 Horizon 槽位、注册表写入与资源管线仍需逐项验证。`graft_shader_register` 在 mock 中明确返回 `Unsupported`，映射表对应条目保持 `manual`。
 - Fabric API 具体版本仍为 `PIN_AT_BASELINE`，Windows 基线锁定后需补全映射表中的空 `fabric_symbols` 并人工复核。
-- `translate_suggestions.exe` 本体、JetBrains 插件与 Gradle 式工作流尚未实现；映射表与校验脚本已为其准备。
+- `translate_suggestions.exe` 交互式 CLI、JetBrains 插件与 Gradle 式工作流尚未实现；批处理自动转译器 `tools/java2rs` 与 `graft::java` 运行时已落地（详见 `docs/graft-java2rs-map.yaml` 与 `tools/java2rs/README.md`），映射表与校验脚本可直接作为其输入。
 
 **可复现命令**
 
@@ -323,4 +323,4 @@ Fabric 中偏 Mixin/内部实现的模块（`fabric-renderer-indigo`、`fabric-t
 
 - 真实 Horizon bridge 仍只存在 mock 实现；`graft_host_call` 的 22 个 op 与 60 种注册项需要按 `docs/graft-host-bridge-guide.md` 在 Windows 基线工程逐项接入并实机验证。
 - “49 个模块都有 facade”不等于“Fabric 的每个 Java 重载/内部字段都支持”：复杂渲染管线、Mixin、Access Widener、数据生成执行器、客户端 GameTest 运行器仍是 `partial`/`manual`，需要后续迭代。
-- `translate_suggestions.exe` 与 JetBrains 插件仍未实现，但 `docs/fabric-api-inventory.yaml` + 120 条映射已提供机器可读输入。
+- `translate_suggestions.exe` 与 JetBrains 插件仍未实现，但 `docs/fabric-api-inventory.yaml` + 120 条映射 + `docs/graft-java2rs-map.yaml` 已提供机器可读输入；`tools/java2rs` 已用 3,212 个 Java 文件 / 9 个模组完成自动转译与 `rustc` 编译压测（9/9 编译通过；异常流与匿名类捕获已自动转译，Mixin 注解自动抽取为结构化 `graft.mixin.yaml`，仅剩 native 338 + Overwrite 8 项 `MANUAL`）。

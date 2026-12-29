@@ -65,12 +65,13 @@ relink-h apply
 | `crates/relink-h` | 已实现 | CLI、COFF/PE、补丁打包/应用/校验、依赖求解 |
 | `crates/relink-site` | 已实现 | 基线侧 `RelinkSlot` 槽位 SDK（72 字节固定布局） |
 | `crates/graft-abi` | 已实现 | ABI v2：旧 25 个 `graft_*` 符号 + `graft_host_call` 分发器 |
-| `crates/graft-api` | 已实现 | 49 个 Fabric API 26.3 模块的 Rust facade |
+| `crates/graft-api` | 已实现 | 49 个 Fabric API 26.3 模块的 Rust facade + `graft::java` 动态 Java 值运行时 |
 | `crates/graft-mock-host` | 已实现 | no_std mock 宿主，用于 Linux 自测和合成基线 |
 | `templates/graft-demo` | 已实现 | 使用 Graft API 的最小 `client.tick.pre` 模组 |
 | 真实 Horizon bridge | 待 Windows 验证 | Horizon 侧需要把 `graft_*` / `graft_host_call` 接到真实游戏对象 |
 | 路线 B `graft-inject` | 设计完成、待实现 | 构建期源码插桩、自动匹配锚点、类型的 Hook 上下文 |
-| `translate_suggestions.exe` | 规划中 | 读取 Fabric→Graft 映射表，给出迁移建议 |
+| `tools/java2rs` | 已实现（自动转译器） | Java 21 AST → `no_std` Graft Rust 骨架 + `MANUAL` 诊断 + 报告 |
+| `translate_suggestions.exe` | 规划中 | 基于同一份映射表输出交互式迁移建议（java2rs 是其批处理实现） |
 | JetBrains 插件 | 规划中 | 使用同一份映射表做补全和跳转 |
 
 ### 1.2 对外 API 命名约定
@@ -96,7 +97,7 @@ Graft 不是“把 JVM 搬进 Horizon”，而是：
 - 面向 **Rust 原生模组**的加载器；
 - 用**稳定 C ABI + 源码级槽位/插桩**把模组和 Horizon 基线接起来；
 - 用**Fabric 形状的 Rust API** 降低迁移和理解成本；
-- 用机器可读映射表支撑 `translate_suggestions.exe` 和 IDE 插件。
+- 用机器可读映射表支撑 `translate_suggestions.exe`、`tools/java2rs` 和 IDE 插件。
 
 ### 2.2 对比 Java/Fabric
 
@@ -133,7 +134,7 @@ Graft 不是“把 JVM 搬进 Horizon”，而是：
 3. **基线构建重**：首次构建完整 Horizon 需要数小时，8GB 内存机器要配大页面文件；改 Horizon 源码或槽位需要重建。
 4. **Rust 约束**：模组是 `no_std`，跨 FFI 不能 unwind、不能随意传 `String`/trait 对象/泛型；句柄有生命周期。
 5. **路线 B 还有工程难点**：宏展开、借用检查、trait impl/泛型、源码锚点漂移、同 site 多 mod 优先级链都需要解决。
-6. **工具链不如 Fabric 成熟**：没有 Gradle/Loom 式一键运行、热重载、成熟 Mixin 调试器；`translate_suggestions` 还是规划。
+6. **工具链不如 Fabric 成熟**：没有 Gradle/Loom 式一键运行、热重载、成熟 Mixin 调试器；但已有 `tools/java2rs` 批量源码转译器和 `graft::java` 运行时，可以把 Java 源码自动转成可编译的 Graft Rust 骨架并列出人工项。
 
 ---
 
@@ -1406,8 +1407,10 @@ powershell -ExecutionPolicy Bypass -File baseline\build-baseline.ps1 `
 - 已有 `docs/graft-fabric-api-map.yaml`：120 条映射，覆盖 Fabric API 0.170.0 的 49 个模块；
 - 支持等级统计：`adapted=85`、`direct=5`、`manual=6`、`partial=24`；
 - 已有 `docs/graft-api-26.3-coverage.md` 和 `docs/fabric-api-inventory.yaml`；
-- `translate_suggestions.exe` 尚未实现；JetBrains 插件尚未实现；
-- 没有 Java 字节码兼容层，也没有完整 JVM Mixin 等价物（路线 B 还在实施前）。
+- `tools/java2rs` 已实现：Java 21 源码 → `no_std` Graft Rust 自动转译（`graft::java` 动态值模型 + dispatch），并生成 `report.json`/`report.md`、结构化 `graft.mixin.yaml`、`relink.mod.toml`；仅 native/Overwrite/无法解析输入保留 `MANUAL[file:line]`；
+- 机器映射表：`docs/graft-java2rs-map.yaml`；
+- `translate_suggestions.exe` 交互式 CLI 与 JetBrains 插件尚未实现（`java2rs` 是批处理转译实现）；
+- 没有 Java 字节码兼容层，也没有完整 JVM Mixin 等价物（路线 B 还在实施前）；`java2rs` 已自动转译异常流（pending exception 槽）、匿名类捕获和 Mixin 注解抽取，真实 Route B 注入仍需 `graft-inject` 后续实现。
 
 ### 11.2 能自动/半自动迁移的部分
 
@@ -1442,6 +1445,28 @@ powershell -ExecutionPolicy Bypass -File baseline\build-baseline.ps1 `
 - Fabric Mixin 是运行时字节码改写，Graft 路线 B 是构建期源码插桩，语义不能 1:1 翻译；
 - Horizon 的实体、渲染、网络、注册表内部结构和 Minecraft Java 不完全相同；
 - 因此 `translate_suggestions` 的目标是“给出确定性建议 + 支持等级 + 缺口列表”，不是保证一键生成可运行模组。
+
+### 11.5 `tools/java2rs` 自动转译器与 `graft::java` 运行时
+
+`tools/java2rs` 现在是仓库内的真实批处理工具（不是文档规划）：
+
+```bash
+python3 tools/java2rs/main.py <java-source-root> -o <out-dir>
+python3 tools/java2rs/stress_suite.py --repo "$PWD" --src <stress-src> --out <stress-out>
+```
+
+- **前端**：`lexer.py` + `parser.py`（Java 21 递归下降解析，含 record/enum/switch 模式/lambda/匿名类/text block），在 9 个压测模组共 **3,212 个 `.java` 文件**上解析成功 0 失败；
+- **后端**：`translator.py` 生成 `no_std` Rust：每个类/内部类/匿名类 → `src/classes/<fqcn>.rs`；方法统一 `fn method(this: JVal, __jargs: &[JVal]) -> JVal`；`lib.rs` 提供 `__graft_dispatch`、`graft_mod_init`、`graft_mod_shutdown`，并按 `fabric.mod.json` entrypoints 调用 `onInitializeClient`/`onInitialize`；
+- **运行时**：`crates/graft-api/src/java_compat.rs` 影射 `graft::java`，`JVal`（`#[repr(C)]`, `Copy`）承载 Java 基本类型/字符串/对象/数组/lambda/method ref/ident；静态对象/数组/map 表固定容量，无堆分配，适配 `no_std`；
+- **自动桥接**（详见 `docs/graft-java2rs-map.yaml`）：`ClientTickEvents`/`ServerTickEvents` → `jOnClientTick`/`jOnServerTick` → `graft::event::*`；`KeyBindingHelper.registerKeyBinding`/`new KeyBinding` → `jRegisterKeyBinding` → `graft::input::KeyBinding`；玩家聊天/overlay → `chat::send_str`/`debug::overlay_line`；`Minecraft.getInstance`/`Identifier`/`Text`/`FabricLoader`/常用 JDK 集合与数学方法；
+- **自动语法转译（2026-12-29 扩展）**：
+  - `throw` / `try` / `catch`（含 multi-catch）/ `finally` / try-with-resources 自动降级到 `graft::java` pending exception 槽（`jThrow`/`jExceptionPending`/`jTakeException`/`jExceptionMatches`），逐语句插入显式异常传播检查，catch 支持项目异常与 JDK `getMessage`/`toString`；
+  - 匿名内部类自动捕获外层 effectively-final 局部变量与外部 `this`（`__cap_*` 字段，`jRawObj` → 装填捕获 → `jInit`），支持外层字段/方法访问与 `Outer.this`；
+  - `@Mixin`/`@Inject`/`@Redirect`/`@ModifyArg`/`@ModifyVariable`/`@WrapOperation`/`@Shadow`/`@Accessor`/`@Invoker`/`@Unique` 等注解自动解析为结构化 `graft.mixin.yaml`（`target_classes`/`target_selectors`/`kind`/`method`/`descriptor`/`at`/`handler`/`options`），不再逐条标 `MANUAL`；
+- **保留的人工项**：`MANUAL[relative/File.java:line]` + `//   JAVA: <原行>` 只用于真正需要宿主或显式确认的部分。当前压测剩余 346 项：`native-method`（338，全部 MCEF JNI）、`mixin-Overwrite`（8，Baritone 1 + ViaFabricPlus 7，路线 B 默认拒绝需显式启用）；相比上一版 6,088 项减少 94.3%；
+- **外部动态调用**：未识别的 Minecraft/Fabric 方法保持 `jCall`/`jStaticCall` 动态桩并计入 `bridge_dynamic_symbols` 与 Top 列表，不阻止编译，待逐项接 Graft bridge 或补人工重写；
+- **压测结果（2026-12-29）**：9 个模组（简单组 DynamicCrosshair、MiniHUD、Tweakeroo、Carpet、Baritone、JourneyMap、Jade；困难组 ViaFabricPlus、MCEF）全部转译并 **9/9 通过 `rustc --edition 2024 --crate-type lib --emit=metadata`**：4,152 类型、20,847 方法、615,613 行 Rust、3,067 次 Fabric/Graft 自动映射调用；自动转译 1,768 个 try/catch/finally、1,212 个 throw、210 个匿名类捕获、3,421 条 Mixin YAML 条目；`stress-out/stress-summary.json` 保留逐模组统计；
+- **边界**：这是可编译的自动转译骨架，不代表实机可直接运行；Mixin 路线 B 槽位（`graft-inject scan/apply`）、真实 Horizon bridge 仍需后续实现。`cargo test -p graft-api` 共 21 个测试全过（新增异常槽与 `jRawObj`/`jInit` 2 项）。
 
 ---
 

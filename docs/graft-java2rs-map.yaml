@@ -1,0 +1,170 @@
+schema_version: 1
+status: implemented
+tool: tools/java2rs
+runtime: crates/graft-api/src/java_compat.rs (exposed as graft::java)
+target:
+  loader: graft
+  minecraft: '26.3'
+  fabric_api: 0.170.0
+  rust_edition: '2024'
+  runtime_profile: no_std
+support_levels:
+  direct: 语义一致，自动转译为等价 Rust / JVal 调用
+  adapted: 参数、句柄、回调或命名空间需要运行时包装，自动生成
+  partial: 自动生成可编译桩，真实宿主能力/字段需要后续 bridge 或人工确认
+  manual: 必须人工转写/接入，程序会生成 MANUAL[file:line] 注释并在报告中列出
+  unsupported: 当前无法自动表达
+value_model:
+  java_value: graft::java::JVal (#[repr(C)], Copy, 24 bytes)
+  primitives: bool/int/long/float/double/char -> TAG_BOOL/TAG_INT/TAG_LONG/TAG_FLOAT/TAG_DOUBLE/TAG_CHAR
+  objects: TAG_OBJ 指向静态对象表（字段按名字动态读写，固定容量，无堆分配）
+  arrays: TAG_ARRAY 指向静态数组表，支持 jArrayNew/jArrayFrom/jArrayGet/jArraySet/jIter*
+  lambdas: TAG_LAMBDA + dispatch 回调；捕获变量保存在 lambda env 对象字段中
+  functions: "每个 Java 方法生成 pub fn name(this: JVal, __jargs: &[JVal]) -> JVal"
+  dispatch: graft_mod_init() 调用 jSetDispatch(__graft_dispatch)，按 (fqcn, method, arity) 分发
+mappings:
+  - id: event.client_tick.end
+    java: net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register
+    rust: graft::java::jOnClientTick -> graft::event::on_client_tick_end
+    support: adapted
+    automatic: true
+    notes: 回调包装为 extern "C" trampoline，按注册顺序调用 JVal lambda
+  - id: event.client_tick.start
+    java: net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.START_CLIENT_TICK.register
+    rust: graft::java::jOnClientTick -> graft::event::on_client_tick_end
+    support: adapted
+    automatic: true
+    notes: 与 END_CLIENT_TICK 共用 tick 订阅；逐 tick 语义不同需人工调整优先级/时机
+  - id: event.server_tick
+    java: net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.START_SERVER_TICK / END_SERVER_TICK.register
+    rust: graft::java::jOnServerTick -> graft::event::on_server_tick_end
+    support: adapted
+    automatic: true
+  - id: input.keybinding
+    java: net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper.registerKeyBinding
+    rust: graft::java::jRegisterKeyBinding -> graft::input::KeyBinding::new(...).register()
+    support: adapted
+    automatic: true
+    notes: namespace 固定为 java2rs，path 由翻译键净化；真实按键码/类别透传
+  - id: input.new_keybinding
+    java: new KeyBinding(...) / new KeyMapping(...)
+    rust: graft::java::jNewKeyBinding(translation, category, key)
+    support: adapted
+    automatic: true
+  - id: client.minecraft_instance
+    java: net.minecraft.client.Minecraft.getInstance()
+    rust: graft::java::jClient()
+    support: partial
+    automatic: true
+    notes: 返回 Minecraft 动态对象；player/level 字段映射到 jPlayer()/jWorld() 宿主句柄
+  - id: chat.player_message
+    java: PlayerEntity.displayClientMessage(Text, boolean) / sendMessage(Text, boolean)
+    rust: graft::java::jEmitComponent -> graft::chat::send_str / graft::debug::overlay_line
+    support: adapted
+    automatic: true
+  - id: chat.system_message
+    java: PlayerEntity.sendSystemMessage(Text)
+    rust: graft::java::jSendChat -> graft::chat::send_str
+    support: adapted
+    automatic: true
+  - id: text.component
+    java: Text/Component.literal / translatable / empty / nullToEmpty
+    rust: graft::java::jStaticCall(Text/Component, ...) -> JVal string
+    support: partial
+    automatic: true
+    notes: 保留纯文本；样式/插值主体语法树未完整建模，复杂组件需人工
+  - id: ident.identifier
+    java: new Identifier(...) / Identifier.of / tryParse / fromNamespaceAndPath
+    rust: graft::java::jIdentVal -> graft::Ident::new(namespace, path)
+    support: adapted
+    automatic: true
+  - id: mod_loader.check
+    java: FabricLoader.getInstance().isModLoaded(name)
+    rust: graft::java::jModLoaded
+    support: partial
+    automatic: true
+    notes: 当前返回 false；待接入 Graft 模组清单查询宿主能力
+  - id: hud.registry
+    java: net.fabricmc.fabric.api.client.rendering.v1.HudElementRegistry.addFirst/addLast/attachElementBefore/attachElementAfter
+    rust: jStaticCall("HudElementRegistry", ...) 桩
+    support: partial
+    automatic: true
+    notes: 编译可过，真实 HUD 渲染回调需人工接 graft::rendering / 基线槽位
+  - id: jdk.string
+    java: java.lang.String / StringBuilder 常用方法
+    rust: graft::java 字符串 JVal 与 jConcat/jCall 内建
+    support: adapted
+    automatic: true
+  - id: jdk.collections
+    java: java.util.ArrayList/LinkedList/ArrayDeque/HashSet/HashMap/LinkedHashMap/TreeMap
+    rust: graft::java 数组/Map 静态表与 jCall/jNew 内建
+    support: adapted
+    automatic: true
+    notes: 固定容量 24 数组/16 map/128 对象；超过容量返回空值，生产模组需扩容或改宿主 allocator
+  - id: jdk.math_and_parsing
+    java: java.lang.Math / Integer / Long / Double / Float / Boolean / Objects
+    rust: graft::java::jStaticCall 内建
+    support: adapted
+    automatic: true
+  - id: lang.control_flow
+    java: if/while/do/for/foreach/labeled break/continue/switch/switch expression/ternary
+    rust: 结构化 Rust 控制流
+    support: adapted
+    automatic: true
+    notes: switch 使用 labeled block + matched 标志模拟 fallthrough；箭头分支自动 break
+  - id: lang.lambda
+    java: lambda 表达式与捕获的 effectively-final 局部变量
+    rust: __lambda_N(__env, __args) + graft::java::jLambda
+    support: adapted
+    automatic: true
+  - id: lang.method_ref
+    java: 方法引用 Type::method / this::method
+    rust: graft::java::jMethodRef + jInvoke
+    support: partial
+    automatic: true
+  - id: lang.pattern_instanceof
+    java: instanceof Type var / switch pattern labels
+    rust: jInstanceOf + 预声明 JVal 局部变量
+    support: adapted
+    automatic: true
+  - id: lang.try_catch
+    java: try / catch / finally / try-with-resources
+    rust: 降级为 graft::java pending exception 槽（jThrow/jExceptionPending/jTakeException/jExceptionMatches）+ 显式控制流检查
+    support: adapted
+    automatic: true
+    notes: 无 Rust unwind；try 体异常跳转到 catch，finally 暂存并恢复 pending exception，try-with-resources 自动 close
+  - id: lang.throw
+    java: throw expr;
+    rust: jThrow(expr) + jExceptionPending() 传播检查
+    support: adapted
+    automatic: true
+    notes: throw null 自动转为 NullPointerException；项目异常与常见 JDK 异常支持 getMessage/toString
+  - id: lang.anonymous_class
+    java: new Interface/Class(...) { ... }
+    rust: 生成独立 dispatch 模块；自动捕获外层局部变量/this 到 __cap_* 字段（jRawObj -> jSet -> jInit）
+    support: adapted
+    automatic: true
+    notes: 支持匿名类访问外层字段/方法、Outer.this 与嵌套 lambda 捕获
+  - id: mixin.annotations
+    java: "@Mixin / @Inject / @Redirect / @ModifyArg / @ModifyVariable / @ModifyConstant / @WrapOperation / @Overwrite / @Shadow / @Accessor / @Invoker / @Unique ... "
+    rust: 结构化 graft.mixin.yaml（target_classes/target_selectors/kind/method/descriptor/at/handler/options）
+    support: adapted
+    automatic: true
+    notes: 注解参数自动抽取；@Overwrite 仍输出 MANUAL 等待显式确认；路线 B graft-inject 匹配器尚未实现
+  - id: native_method
+    java: native 方法声明
+    rust: 生成返回 jNull() 的 stub + MANUAL 注释
+    support: manual
+    automatic: false
+    notes: 需要宿主/JNI 桥接（当前主要剩 MCEF 338 项）
+  - id: reflection_and_aw
+    java: 反射、Access Widener、字节码生成
+    rust: 无直接对应
+    support: unsupported
+    automatic: false
+  - id: minecraft_bridge_dynamic
+    java: 其他 Minecraft/Fabric 类的方法与字段访问
+    rust: jCall/jStaticCall/jGet/jSet 动态调用；由 __graft_dispatch 命中已转译类，未命中返回 jNull()
+    support: partial
+    automatic: true
+    notes: 每次调用计入 report.translation.bridge_dynamic_symbols，需按报告逐项接 Graft bridge 或标 manual

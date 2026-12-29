@@ -1,7 +1,7 @@
 > **名称说明**：本加载器的正式名称尚未定稿。仓库名、命令行工具名及本文暂以项目代号 **Relink-H** 指代，最终名称以正式发布为准。
 >
 > **源码仓库**：<https://github.com/QiuJunawa/relink-h>  
-> **开发包（Release）**：<https://github.com/QiuJunawa/relink-h/releases/tag/v0.1.0>
+> **开发包（Release）**：<https://github.com/QiuJunawa/relink-h/releases/tag/v0.1.2>
 
 # Relink-H — 面向 Horizon 的深层模组加载器（v0 可运行实现）
 
@@ -71,6 +71,12 @@ relink-h/
 │  ├─ mod-sounds/                      Sounds 2.6.0 的 Relink-H 移植（17 hook + 数据表 + 原生测试）
 │  ├─ synthetic-sounds-baseline/       自测用 17 槽位 + 15 主机函数合成基线
 │  └─ synthetic-baseline/              自测用合成基线（no_std，定义 2 个槽位，rust-lld 链成真 PE32+）
+├─ tools/java2rs/                      Java 21 → Graft no_std Rust 自动转译器（Python CLI）
+│  ├─ main.py                          CLI 入口：解析 Java 源码 → 生成 Graft 模组骨架与报告
+│  ├─ lexer.py / parser.py / jast.py   Java 21 词法、语法与 AST
+│  ├─ translator.py                    转译器：JVal 运行时、异常流、匿名类捕获、Mixin YAML
+│  ├─ stress_suite.py                  9 模组转译 + rustc metadata 编译压测驱动
+│  └─ README.md                        用法、自动转译范围与压测报告
 ├─ scripts/
 │  ├─ selftest.sh                      端到端自测（32 项断言，云主机 Linux 可跑）
 │  ├─ selftest-sounds.sh               Sounds 移植端到端自测（原生测试 + 17 槽位基线 + 打包 + 校验）
