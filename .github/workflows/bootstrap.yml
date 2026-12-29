@@ -1,4 +1,4 @@
-name: Bootstrap source and devkit release
+name: Publish v0.1.2 DevKit and java2rs
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  bootstrap:
+  publish:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -18,29 +18,36 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download and verify devkit
+      - name: Download and verify v0.1.2 assets
         run: |
-          curl -fsSL --retry 5 --retry-delay 5 -o "$RUNNER_TEMP/devkit.zip" "https://aka.doubaocdn.com/s/AKNp2wddYQ"
-          echo "365d9432d3e2d23e5fa95c128e2cc97bc115a2c7387ea8e0f0f673484f061aad  $RUNNER_TEMP/devkit.zip" | sha256sum -c -
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/assets"
+          curl -fsSL --retry 5 --retry-delay 5 -o "$RUNNER_TEMP/assets/relink-h-devkit-v0.1.2.zip" "https://aka.doubaocdn.com/s/PHKASTleHh"
+          echo "aa95d3544024685b0fad58e22632cfe5eb11e9ddff20d6037454e5354c1e2618  $RUNNER_TEMP/assets/relink-h-devkit-v0.1.2.zip" | sha256sum -c -
+          curl -fsSL --retry 5 --retry-delay 5 -o "$RUNNER_TEMP/assets/java2rs-v0.1.2.zip" "https://aka.doubaocdn.com/s/MTRB5TvGDU"
+          echo "4cf00c05482dd8ea68b0e775dcbb60e3eec94122225e0bdff73f3631c71474e1  $RUNNER_TEMP/assets/java2rs-v0.1.2.zip" | sha256sum -c -
+          (cd "$RUNNER_TEMP/assets" && sha256sum *.zip > SHA256SUMS.txt)
           rm -rf "$RUNNER_TEMP/devkit"
-          unzip -q "$RUNNER_TEMP/devkit.zip" -d "$RUNNER_TEMP/devkit"
-          rsync -a "$RUNNER_TEMP/devkit/relink-h-devkit-v0.1.0/" ./
-          cp RELEASE_NOTES.md "$RUNNER_TEMP/notes.md"
-          rm -rf .bootstrap
+          unzip -q "$RUNNER_TEMP/assets/relink-h-devkit-v0.1.2.zip" -d "$RUNNER_TEMP/devkit"
 
-      - name: Commit imported source
+      - name: Import source, DevKit, and java2rs program
         run: |
+          set -euo pipefail
+          rsync -a "$RUNNER_TEMP/devkit/relink-h-devkit-v0.1.2/" ./
+          rm -rf .bootstrap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "Import Relink-H source and devkit v0.1.0"
-            git push
+            git commit -m "chore(release): import Relink-H v0.1.2 DevKit and java2rs program"
+            git push origin HEAD:main
           fi
 
-      - name: Publish GitHub release
+      - name: Publish GitHub Release v0.1.2
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v0.1.0 >/dev/null 2>&1 || gh release create v0.1.0 --title "v0.1.0 开发预览版" --notes-file "$RUNNER_TEMP/notes.md" --prerelease
-          gh release upload v0.1.0 "$RUNNER_TEMP/devkit.zip" --clobber
+          set -euo pipefail
+          gh release view v0.1.2 >/dev/null 2>&1 || gh release create v0.1.2 --target "$(git rev-parse HEAD)" --title "Relink-H DevKit v0.1.2 · java2rs 自动转译器" --notes-file RELEASE_NOTES.md
+          gh release upload v0.1.2 "$RUNNER_TEMP/assets/relink-h-devkit-v0.1.2.zip" "$RUNNER_TEMP/assets/java2rs-v0.1.2.zip" "$RUNNER_TEMP/assets/SHA256SUMS.txt" --clobber
+          gh release view v0.1.2 --json tagName,url,assets
