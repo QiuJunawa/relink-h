@@ -100,7 +100,10 @@ pub struct CoffSymbol {
     pub name: String,
     pub value: u32,
     /// 1-based section index; 0 = undefined; -1 = absolute; -2 = debug.
-    pub section: i16,
+    /// COFF stores this in 16 bits: 0xFFFF/0xFFFE are the signed special values,
+    /// while real section numbers above 32767 are unsigned (large rustc objects
+    /// routinely have 40k+ COMDAT sections), so widen to i32 before comparing.
+    pub section: i32,
     pub sym_type: u16,
     pub storage_class: u8,
     pub num_aux: u8,
@@ -246,7 +249,12 @@ impl CoffObject {
                 cstr_from_field(raw_name)
             };
             let value = read_u32(data, o + 8).map_err(&err)?;
-            let section = read_u16(data, o + 12).map_err(&err)? as i16;
+            let raw_section = read_u16(data, o + 12).map_err(&err)?;
+            let section: i32 = match raw_section {
+                0xFFFF => -1,
+                0xFFFE => -2,
+                other => other as i32,
+            };
             let sym_type = read_u16(data, o + 14).map_err(&err)?;
             let storage_class = data[o + 16];
             let num_aux = data[o + 17];
